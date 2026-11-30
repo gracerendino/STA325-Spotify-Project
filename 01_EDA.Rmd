@@ -1,0 +1,351 @@
+---
+title: 'STA 325 Final Project: Spotify Music Preferences'
+author: "Anthony Lotruglio, Grace Rendino, Luke Freeborn"
+date: "2026-11-30"
+output: pdf_document
+---
+
+# 1. Introduction
+
+## Research Question
+
+Can we predict whether a listener will like a previously unheard song based on its musical characteristics, and identify which characteristics are most important in determining their preferences?
+
+## Project Objective
+
+Our objective is to develop a binary classification model using Spotify audio features to predict listener preferences and improve personalized music recommendations.
+
+# 2. Data Description
+
+## Data Source
+
+Our data comes from the Spotify Song Attributes dataset on Kaggle, which contains 2,017 songs and associated musical characteristics.
+
+Source: <https://www.kaggle.com/geomack/spotifyclassification>
+
+## Import Data
+
+```{r import-data}
+spotify <- read.csv("data.csv")
+
+dim(spotify)
+names(spotify)
+head(spotify)
+```
+
+## Variable Description
+
+The response variable is `target`, where:
+
+- 0 = Disliked
+- 1 = Liked
+
+Predictors include danceability, energy, valence, acousticness, tempo, loudness, duration, instrumentalness, and other musical characteristics.
+
+# 3. Data Cleaning
+
+## Missing Values
+
+```{r missing-values}
+colSums(is.na(spotify))
+```
+
+**Findings:** To be completed.
+
+## Duplicate Observations
+
+```{r duplicates}
+# Remove unnecessary index columns
+spotify <- spotify %>%
+  select(-any_of(c("X", "Unnamed..0")))
+
+# Count exact duplicates
+sum(duplicated(spotify))
+
+# Remove exact duplicates
+spotify <- distinct(spotify)
+
+# Count repeated artist and song combinations
+sum(duplicated(spotify[c("artist", "song_title")]))
+```
+
+**Findings:** To be completed.
+
+## Variable Formatting
+
+```{r formatting}
+spotify$target <- factor(
+  spotify$target,
+  levels = c(0, 1),
+  labels = c("Disliked", "Liked")
+)
+
+spotify$key <- factor(spotify$key)
+spotify$mode <- factor(spotify$mode)
+spotify$time_signature <- factor(spotify$time_signature)
+
+dim(spotify)
+str(spotify)
+```
+
+# 4. Training and Testing Split
+
+We reserve approximately 20% of the data for final model evaluation. Songs with matching artist and title combinations are assigned to the same dataset to reduce data leakage.
+
+```{r data-split}
+set.seed(325)
+
+spotify$song_id <- paste(
+  spotify$artist,
+  spotify$song_title,
+  sep = " | "
+)
+
+song_ids <- unique(spotify$song_id)
+
+train_ids <- sample(
+  song_ids,
+  size = floor(0.8 * length(song_ids))
+)
+
+train <- spotify %>%
+  filter(song_id %in% train_ids)
+
+test <- spotify %>%
+  filter(!song_id %in% train_ids)
+
+dim(train)
+dim(test)
+
+prop.table(table(train$target))
+prop.table(table(test$target))
+```
+
+# 5. Exploratory Data Analysis
+
+## 5.1 Distribution of Listener Preferences
+
+The purpose of this analysis is to determine whether the response variable is balanced.
+
+```{r response-distribution}
+table(train$target)
+prop.table(table(train$target))
+
+p1 <- ggplot(train, aes(x = target, fill = target)) +
+  geom_bar(width = 0.6) +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.5
+  ) +
+  scale_fill_manual(values = c("gray60", "#1DB954")) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  labs(
+    title = "Distribution of Song Preferences",
+    x = "Listener Preference",
+    y = "Number of Songs"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+p1
+```
+
+**Interpretation:** To be completed.
+
+## 5.2 Audio Characteristics by Listener Preference
+
+We compare the distributions of audio characteristics between liked and disliked songs.
+
+```{r feature-boxplots}
+p2 <- train %>%
+  select(
+    target,
+    danceability,
+    energy,
+    valence,
+    acousticness
+  ) %>%
+  pivot_longer(
+    cols = -target,
+    names_to = "Feature",
+    values_to = "Value"
+  ) %>%
+  ggplot(aes(x = target, y = Value, fill = target)) +
+  geom_boxplot() +
+  facet_wrap(~ Feature, ncol = 2) +
+  scale_fill_manual(values = c("gray60", "#1DB954")) +
+  labs(
+    title = "Audio Features by Listener Preference",
+    x = "Listener Preference",
+    y = "Feature Value"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+p2
+```
+
+**Interpretation:** To be completed.
+
+## 5.3 Energy and Danceability
+
+We investigate whether combinations of audio characteristics help distinguish liked and disliked songs.
+
+```{r scatterplot}
+p3 <- ggplot(
+  train,
+  aes(
+    x = danceability,
+    y = energy,
+    color = target
+  )
+) +
+  geom_point(alpha = 0.5, size = 2) +
+  scale_color_manual(values = c("gray60", "#1DB954")) +
+  labs(
+    title = "Energy vs. Danceability",
+    x = "Danceability",
+    y = "Energy",
+    color = "Preference"
+  ) +
+  theme_minimal()
+
+p3
+```
+
+**Interpretation:** To be completed.
+
+## 5.4 Correlation Analysis
+
+We examine correlations between numerical predictors to identify potentially redundant information and motivate our modeling choices.
+
+```{r correlation-heatmap, fig.width=9, fig.height=8}
+numeric_features <- train %>%
+  select(
+    acousticness,
+    danceability,
+    energy,
+    instrumentalness,
+    liveness,
+    loudness,
+    speechiness,
+    tempo,
+    valence,
+    duration_ms
+  )
+
+cor_matrix <- cor(
+  numeric_features,
+  use = "complete.obs"
+)
+
+corrplot(
+  cor_matrix,
+  method = "color",
+  type = "upper",
+  tl.col = "black",
+  tl.srt = 45,
+  addCoef.col = "black",
+  number.cex = 0.7,
+  diag = FALSE
+)
+```
+
+**Interpretation:** To be completed.
+
+## 5.5 Descriptive Statistics
+
+```{r summary-statistics}
+feature_summary <- train %>%
+  group_by(target) %>%
+  summarise(
+    Count = n(),
+    Danceability = mean(danceability),
+    Energy = mean(energy),
+    Valence = mean(valence),
+    Acousticness = mean(acousticness),
+    Tempo = mean(tempo)
+  )
+
+knitr::kable(feature_summary, digits = 3)
+```
+
+**Interpretation:** To be completed.
+
+# 6. Key EDA Findings
+
+- Finding 1: To be completed.
+- Finding 2: To be completed.
+- Finding 3: To be completed.
+- Finding 4: To be completed.
+
+# 7. Implications for Modeling
+
+Based on our exploratory analysis, we will investigate the following classification methods:
+
+- Logistic Regression
+- LASSO Logistic Regression
+- Classification Trees
+- Random Forests
+- Neural Networks
+
+We will compare predictive performance and interpretability to determine whether more complex models provide meaningful improvements over simpler methods.
+
+# 8. Export EDA Visualizations
+
+```{r export-plots}
+dir.create("plots", showWarnings = FALSE)
+
+ggsave(
+  "plots/01_class_distribution.png",
+  plot = p1,
+  width = 7,
+  height = 5,
+  dpi = 300
+)
+
+ggsave(
+  "plots/02_feature_boxplots.png",
+  plot = p2,
+  width = 9,
+  height = 6,
+  dpi = 300
+)
+
+ggsave(
+  "plots/03_scatterplot.png",
+  plot = p3,
+  width = 7,
+  height = 5,
+  dpi = 300
+)
+
+png(
+  "plots/04_correlation_heatmap.png",
+  width = 2400,
+  height = 2100,
+  res = 300
+)
+
+corrplot(
+  cor_matrix,
+  method = "color",
+  type = "upper",
+  tl.col = "black",
+  tl.srt = 45,
+  addCoef.col = "black",
+  number.cex = 0.7,
+  diag = FALSE
+)
+
+dev.off()
+
+write.csv(
+  feature_summary,
+  "plots/05_summary_statistics.csv",
+  row.names = FALSE
+)
+```
