@@ -50,7 +50,7 @@ Predictors include danceability, energy, valence, acousticness, tempo, loudness,
 colSums(is.na(spotify))
 ```
 
-**Findings:** To be completed.
+**Findings:** The dataset contains 2,017 observations and 17 variables, with no missing values across any of the variables. Therefore, no observations need to be removed or imputed due to missing data. This allows us to retain the entire dataset at this stage of data cleaning.
 
 ## Duplicate Observations
 
@@ -69,7 +69,7 @@ spotify <- distinct(spotify)
 sum(duplicated(spotify[c("artist", "song_title")]))
 ```
 
-**Findings:** To be completed.
+**Findings:** After removing the unnecessary index column, we identified and removed 5 exact duplicate observations, reducing the dataset from 2,017 to 2,012 observations. Additionally, we identified 30 repeated artist and song title combinations. These observations will be retained because they may represent different recordings or versions of the same song. To prevent data leakage, matching artist and song title combinations will be assigned to the same training or testing set.
 
 ## Variable Formatting
 
@@ -87,6 +87,8 @@ spotify$time_signature <- factor(spotify$time_signature)
 dim(spotify)
 str(spotify)
 ```
+
+The response variable, musical key, mode, and time signature were converted to factors to ensure they are treated as categorical rather than continuous numerical variables during modeling.
 
 # 4. Training and Testing Split
 
@@ -153,7 +155,7 @@ p1 <- ggplot(train, aes(x = target, fill = target)) +
 p1
 ```
 
-**Interpretation:** To be completed.
+**Interpretation:** The training set is nearly balanced, with 789 disliked songs (48.9%) and 823 liked songs (51.1%). A majority-class baseline that predicts every song as liked would achieve 51.1% training accuracy. This provides a useful benchmark for evaluating our classification models. Given the balanced response distribution, accuracy is an appropriate evaluation metric, and class rebalancing is unlikely to be necessary.
 
 ## 5.2 Audio Characteristics by Listener Preference
 
@@ -188,7 +190,7 @@ p2 <- train %>%
 p2
 ```
 
-**Interpretation:** To be completed.
+**Interpretation:** Liked songs tend to have higher danceability and valence, suggesting that the listener prefers more danceable and positive-sounding music. Liked songs also tend to have lower acousticness, while energy distributions are relatively similar between the two groups. These findings suggest that danceability, valence, and acousticness may be useful predictors of listener preference. However, the substantial overlap between liked and disliked songs indicates that no single audio feature is sufficient to accurately classify songs on its own, motivating the use of multiple predictors in our classification models.
 
 ## 5.3 Energy and Danceability
 
@@ -216,7 +218,7 @@ p3 <- ggplot(
 p3
 ```
 
-**Interpretation:** To be completed.
+**Interpretation:** Liked songs tend to cluster around higher danceability values and moderate to high energy levels. Disliked songs are more widely distributed, particularly at lower danceability and energy levels. However, there is substantial overlap between the two groups, with no clear linear boundary separating liked and disliked songs. This suggests that energy and danceability alone may not be sufficient for accurate classification and motivates exploring additional predictors, interactions, and nonlinear classification methods such as random forests and neural networks.
 
 ## 5.4 Correlation Analysis
 
@@ -254,7 +256,7 @@ corrplot(
 )
 ```
 
-**Interpretation:** To be completed.
+**Interpretation:** The correlation heatmap reveals a strong positive correlation between energy and loudness (0.76) and negative correlations between acousticness and both energy (-0.65) and loudness (-0.56). Danceability and valence also exhibit a moderate positive correlation (0.46). Most other predictors have relatively weak correlations. These findings suggest that certain audio features provide overlapping information, which may lead to multicollinearity in logistic regression. This motivates the use of regularization methods such as LASSO to reduce model complexity and identify informative predictors.
 
 ## 5.5 Descriptive Statistics
 
@@ -273,7 +275,7 @@ feature_summary <- train %>%
 knitr::kable(feature_summary, digits = 3)
 ```
 
-**Interpretation:** To be completed.
+**Interpretation:** Liked songs have higher average danceability (0.647 vs. 0.588) and valence (0.523 vs. 0.467), along with lower average acousticness (0.155 vs. 0.222). These results reinforce the patterns observed in the boxplots, suggesting that the listener prefers more danceable, positive-sounding, and less acoustic music. Average energy and tempo differ relatively little between the two groups. These findings provide preliminary evidence that danceability, valence, and acousticness may be particularly informative predictors of listener preference.
 
 # 6. Key EDA Findings
 
