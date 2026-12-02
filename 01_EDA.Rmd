@@ -26,7 +26,11 @@ Source: <https://www.kaggle.com/geomack/spotifyclassification>
 ## Import Data
 
 ```{r import-data}
-spotify <- read.csv("data.csv")
+library(tidyverse)
+library(corrplot)
+
+
+spotify <- read.csv("data/data.csv")
 
 dim(spotify)
 names(spotify)
@@ -56,7 +60,7 @@ colSums(is.na(spotify))
 
 ```{r duplicates}
 # Remove unnecessary index columns
-spotify <- spotify %>%
+spotify <- spotify |>
   select(-any_of(c("X", "Unnamed..0")))
 
 # Count exact duplicates
@@ -110,10 +114,10 @@ train_ids <- sample(
   size = floor(0.8 * length(song_ids))
 )
 
-train <- spotify %>%
+train <- spotify |>
   filter(song_id %in% train_ids)
 
-test <- spotify %>%
+test <- spotify |>
   filter(!song_id %in% train_ids)
 
 dim(train)
@@ -162,19 +166,19 @@ p1
 We compare the distributions of audio characteristics between liked and disliked songs.
 
 ```{r feature-boxplots}
-p2 <- train %>%
+p2 <- train |>
   select(
     target,
     danceability,
     energy,
     valence,
     acousticness
-  ) %>%
+  ) |>
   pivot_longer(
     cols = -target,
     names_to = "Feature",
     values_to = "Value"
-  ) %>%
+  ) |>
   ggplot(aes(x = target, y = Value, fill = target)) +
   geom_boxplot() +
   facet_wrap(~ Feature, ncol = 2) +
@@ -225,7 +229,7 @@ p3
 We examine correlations between numerical predictors to identify potentially redundant information and motivate our modeling choices.
 
 ```{r correlation-heatmap, fig.width=9, fig.height=8}
-numeric_features <- train %>%
+numeric_features <- train |>
   select(
     acousticness,
     danceability,
@@ -261,8 +265,8 @@ corrplot(
 ## 5.5 Descriptive Statistics
 
 ```{r summary-statistics}
-feature_summary <- train %>%
-  group_by(target) %>%
+feature_summary <- train |>
+  group_by(target) |>
   summarise(
     Count = n(),
     Danceability = mean(danceability),
