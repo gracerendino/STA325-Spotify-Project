@@ -355,3 +355,270 @@ write.csv(
   row.names = FALSE
 )
 ```
+
+
+```{r}
+library(dplyr)
+library(glmnet)
+library(tree)
+library(randomForest)
+library(pROC)  # For AUC and ROC curves
+
+features <- c(
+  "acousticness", "danceability", "duration_min", "energy",
+  "instrumentalness", "key", "liveness", "loudness", "mode",
+  "speechiness", "tempo", "time_signature", "valence"
+)
+
+# Combine rare time signatures into Other; express duration in minutes.
+# Artist, title, and song_id are excluded from the predictors.
+train.model <- train |>
+  mutate(
+    duration_min = duration_ms / 60000,
+    time_signature = factor(ifelse(time_signature == "4", "4", "Other"),
+                            levels = c("4", "Other"))
+  ) |>
+  select(target, all_of(features))
+
+test.model <- test |>
+  mutate(
+    duration_min = duration_ms / 60000,
+    time_signature = factor(ifelse(time_signature == "4", "4", "Other"),
+                            levels = c("4", "Other"))
+  ) |>
+  select(target, all_of(features))
+
+# Check conflicting labels in training; retain these observations.
+train |>
+  group_by(artist, song_title) |>
+  summarise(labels = n_distinct(target), .groups = "drop") |>
+  filter(labels > 1)
+
+```
+```{r}
+# Use the same five folds for every model, keeping versions of a song together.
+set.seed(325)
+songs <- unique(train$song_id)
+song.folds <- sample(rep(1:5, length.out = length(songs)))
+folds <- song.folds[match(train$song_id, songs)]
+table(folds, train$target)
+
+# Majority-class benchmark
+majority <- names(which.max(table(train$target)))
+mean(train$target == majority)
+```
+##10 Logistic Regression
+
+```{r}
+fit.logistic <- glm(target ~ ., data = train.model, family = binomial)
+summary(fit.logistic)
+
+# Five-fold CV accuracy
+logistic.prob <- rep(NA, nrow(train.model))
+
+for (k in 1:5) {
+  fit <- glm(target ~ ., data = train.model[folds != k, ], family = binomial)
+  logistic.prob[folds == k] <- predict(
+    fit, newdata = train.model[folds == k, ], type = "response"
+  )
+}
+
+logistic.pred <- ifelse(logistic.prob >= 0.5, "Liked", "Disliked")
+logistic.cv <- mean(logistic.pred == train.model$target)
+logistic.cv
+
+# Adjusted odds ratios and 95% Wald confidence intervals
+odds.ratios <- exp(cbind(
+  OddsRatio = coef(fit.logistic),
+  confint.default(fit.logistic)
+))
+odds.ratios[-1, ]
+
+# Example: odds multiplier for a 0.1 increase in danceability.
+exp(0.1 * coef(fit.logistic)["danceability"])
+# A multiplier above 1 means higher odds, holding other predictors fixed.
+# The intervals assume the model is appropriate; these are not causal effects.
+
+```
+Logistic regression achieved a cross-validation accuracy of 67.1%. Holding the other predictors fixed, higher danceability, instrumentalness, speechiness, and valence were associated with higher odds of liking a song, while higher acousticness and loudness were associated with lower odds. For example, a 0.1 increase in danceability corresponded to approximately 21.8% higher odds of liking a song. These estimates describe associations for this listener and should not be interpreted as causal effects.
+
+```{r}
+fit.logistic$converged
+
+plot(fitted(fit.logistic), residuals(fit.logistic, type = "deviance"),
+     xlab = "Fitted probability", ylab = "Deviance residual")
+abline(h = 0, lty = 2)
+
+plot(cooks.distance(fit.logistic), type = "h",
+     ylab = "Cook's distance", xlab = "Training observation")
+
+# Inspect the most influential observations.
+influential <- head(order(cooks.distance(fit.logistic), decreasing = TRUE), 5)
+train[influential, c("artist", "song_title", "target")]
+
+# Check whether curvature improves the logistic fit.
+fit.quadratic <- update(
+  fit.logistic,
+  . ~ . + I(danceability^2) + I(acousticness^2) + I(valence^2)
+)
+anova(fit.logistic, fit.quadratic, test = "Chisq")
+```
+Adding squared terms for danceability, acousticness, and valence significantly improved the logistic model’s fit (likelihood-ratio statistic = 27.27, df = 3, p < 0.001). This provides evidence that the original model’s linear effects on log-odds do not fully capture these relationships. The result supports considering nonlinear models, although improved fit on training data does not by itself establish better predictive performance.
+
+##12 Lasso Logistic Regression
+
+```{r}
+x.train <- model.matrix(target ~ ., train.model)[, -1]
+y.train <- as.numeric(train.model$target == "Liked")
+
+cv.lasso <- cv.glmnet(
+  x.train, y.train,
+  family = "binomial", alpha = 1,
+  foldid = folds, nfolds = 5,
+  type.measure = "class"
+)
+
+plot(cv.lasso)
+cv.lasso$lambda.min
+lasso.cv <- 1 - min(cv.lasso$cvm)
+lasso.cv
+
+# Nonzero coefficients identify selected terms.
+lasso.coef <- as.matrix(coef(cv.lasso, s = "lambda.min"))
+lasso.coef[lasso.coef[, 1] != 0, , drop = FALSE]
+sum(lasso.coef[-1, 1] != 0)
+# Selection is not a significance test; correlated features can substitute.
+
+```
+
+LASSO achieved a cross-validation accuracy of 67.6%, providing little improvement over ordinary logistic regression. At the selected penalty, 20 of the 23 predictor coefficients remained nonzero, including dummy coefficients for categorical variables. Thus, regularization produced only limited simplification and did not substantially improve prediction.
+
+##13 Classification Tree
+
+```{r}
+fit.tree <- tree(target ~ ., data = train.model)
+summary(fit.tree)
+
+set.seed(325)
+cv.tree.fit <- cv.tree(fit.tree, rand = folds, K = 5, FUN = prune.misclass)
+plot(cv.tree.fit$size, cv.tree.fit$dev / nrow(train.model), type = "b",
+     xlab = "Number of terminal nodes", ylab = "CV error")
+
+# Choose the smallest tree among those with the lowest CV error.
+best.size <- min(cv.tree.fit$size[cv.tree.fit$dev == min(cv.tree.fit$dev)])
+fit.pruned <- prune.misclass(fit.tree, best = best.size)
+summary(fit.pruned)
+tree.cv <- 1 - min(cv.tree.fit$dev) / nrow(train.model)
+tree.cv
+
+if (!inherits(fit.pruned, "singlenode")) {
+  plot(fit.pruned)
+  text(fit.pruned, pretty = 0, cex = 0.7)
+}
+
+```
+Cross-validation selected a classification tree with six terminal nodes and an accuracy of 72.5%. Its decisions used instrumentalness, speechiness, energy, loudness, and valence. Its improvement over the logistic models suggests that nonlinear relationships and combinations of features contain useful information about this listener’s preferences.
+
+
+##14 Random Forest
+
+```{r}
+# Compare a few mtry values using the same folds.
+mtry.values <- c(2, 3, 4, 6, 13)
+rf.correct <- matrix(NA, nrow(train.model), length(mtry.values))
+
+set.seed(325)
+for (j in seq_along(mtry.values)) {
+  for (k in 1:5) {
+    fit <- randomForest(
+      target ~ ., data = train.model[folds != k, ],
+      mtry = mtry.values[j], ntree = 500
+    )
+    prob <- predict(fit, train.model[folds == k, ], type = "prob")[, "Liked"]
+    pred <- ifelse(prob >= 0.5, "Liked", "Disliked")
+    rf.correct[folds == k, j] <- pred == train.model$target[folds == k]
+  }
+}
+
+rf.cv <- colMeans(rf.correct)
+data.frame(mtry = mtry.values, CVAccuracy = rf.cv)
+best.mtry <- mtry.values[which.max(rf.cv)]
+
+set.seed(325)
+fit.rf <- randomForest(
+  target ~ ., data = train.model,
+  mtry = best.mtry, ntree = 500, importance = TRUE
+)
+importance(fit.rf, type = 1)
+varImpPlot(fit.rf, type = 1)
+# Importance measures predictive usefulness, not effect direction or causality.
+```
+
+
+
+
+##15 Result Comparison
+
+```{r}
+cv.results <- data.frame(
+  Model = c("Logistic", "LASSO", "Tree", "RandomForest"),
+  CVAccuracy = c(logistic.cv, lasso.cv, tree.cv, max(rf.cv))
+)
+cv.results
+
+best.model <- cv.results$Model[which.max(cv.results$CVAccuracy)]
+best.model
+# Choose using CV, before examining test performance. Small differences may
+# reflect sampling variation; also consider interpretation and model simplicity.
+
+```
+Random forest achieved the highest cross-validation accuracy, 76.4%, with two candidate predictors considered at each split. On the test set, it achieved 76.8% accuracy and an AUC of 0.853, outperforming the other fitted models. Its test accuracy also exceeded the training-majority baseline’s test accuracy of 48.0% by 28.8 percentage points. Instrumentalness, loudness, and speechiness had the highest permutation importance. These importance values measure predictive usefulness, rather than the direction or size of an effect.
+
+
+
+# Initial Test Results
+
+```{r}
+x.test <- model.matrix(target ~ ., test.model)[, -1]
+
+probabilities <- cbind(
+  Logistic = predict(fit.logistic, test.model, type = "response"),
+  LASSO = as.numeric(predict(cv.lasso, newx = x.test,
+                             s = "lambda.min", type = "response")),
+  Tree = predict(fit.pruned, test.model, type = "vector")[, "Liked"],
+  RandomForest = predict(fit.rf, test.model, type = "prob")[, "Liked"]
+)
+
+results <- cv.results
+results$TestAccuracy <- NA_real_
+results$AUC <- NA_real_
+roc.curves <- vector("list", 4)
+
+for (j in 1:4) {
+  predicted <- ifelse(probabilities[, j] >= 0.5, "Liked", "Disliked")
+  if (results$Model[j] == "Tree") {
+    predicted <- as.character(predict(fit.pruned, test.model, type = "class"))
+  }
+  results$TestAccuracy[j] <- mean(predicted == test.model$target)
+  roc.curves[[j]] <- roc(
+    test.model$target, probabilities[, j],
+    levels = c("Disliked", "Liked"), direction = "<", quiet = TRUE
+  )
+  results$AUC[j] <- as.numeric(auc(roc.curves[[j]]))
+  cat("\n", results$Model[j], "\n")
+  print(table(Actual = test.model$target, Predicted = predicted))
+}
+
+results
+mean(test$target == majority)  # Test accuracy of the training-majority baseline
+
+plot(roc.curves[[1]], col = 1, main = "Test ROC curves")
+for (j in 2:4) {
+  plot(roc.curves[[j]], add = TRUE, col = j)
+}
+legend("bottomright", legend = results$Model, col = 1:4, lwd = 2, cex = 0.8)
+
+```
+
+
+
