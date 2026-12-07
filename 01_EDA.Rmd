@@ -2,8 +2,18 @@
 title: 'STA 325 Final Project: Spotify Music Preferences'
 author: "Anthony Lotruglio, Grace Rendino, Luke Freeborn"
 date: "2026-11-30"
-output: pdf_document
+output:
+  pdf_document:
+    latex_engine: xelatex
 ---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE
+)
+```
 
 # 1. Introduction
 
@@ -28,6 +38,7 @@ Source: <https://www.kaggle.com/geomack/spotifyclassification>
 ```{r import-data}
 library(tidyverse)
 library(corrplot)
+
 
 
 spotify <- read.csv("data/data.csv")
@@ -619,6 +630,4491 @@ for (j in 2:4) {
 legend("bottomright", legend = results$Model, col = 1:4, lwd = 2, cex = 0.8)
 
 ```
+
+## 16. Ridge and Elastic Net Logistic Regression
+
+### 16.1 Motivation
+
+The exploratory analysis identified substantial correlations among
+several audio characteristics, particularly energy, loudness, and
+acousticness. Although LASSO regression performs variable selection
+through an L1 penalty, it may preferentially select one predictor
+among several correlated predictors. Ridge regression instead uses
+an L2 penalty to shrink coefficients while retaining all predictors.
+
+Elastic net combines these two approaches, allowing the model to
+balance coefficient shrinkage and variable selection. We investigate
+whether combining the penalties improves predictive performance
+relative to ordinary logistic regression and LASSO.
+
+The elastic net logistic regression objective is
+
+$$
+\min_{\beta_0,\boldsymbol{\beta}}
+\left\{
+-\frac{1}{n}\sum_{i=1}^{n}
+\left[y_i\log(p_i)+(1-y_i)\log(1-p_i)\right]
++
+\lambda\left[
+\alpha\sum_{j=1}^{p}|\beta_j|
++
+\frac{1-\alpha}{2}\sum_{j=1}^{p}\beta_j^2
+\right]
+\right\},
+$$
+
+where
+
+$$
+p_i =
+\frac{\exp(\beta_0+\mathbf{x}_i^\top\boldsymbol{\beta})}
+{1+\exp(\beta_0+\mathbf{x}_i^\top\boldsymbol{\beta})}.
+$$
+
+When $\alpha=0$, the model corresponds to ridge regression.
+When $\alpha=1$, it corresponds to LASSO regression.
+Intermediate values combine both penalties. The parameter $\lambda$
+controls the overall strength of regularization.
+
+### 16.2 Hyperparameter Selection
+
+We evaluate several values of $\alpha$ using the same grouped
+five-fold cross-validation procedure employed for the previous
+classifiers. For each value of $\alpha$, the regularization
+parameter $\lambda$ is selected to minimize cross-validation
+classification error.
+
+```{r elastic-net}
+alpha.values <- c(0, 0.25, 0.5, 0.75, 1)
+
+elastic.models <- lapply(alpha.values, function(a) {
+  cv.glmnet(
+    x.train,
+    y.train,
+    family = "binomial",
+    alpha = a,
+    foldid = folds,
+    type.measure = "class"
+  )
+})
+
+elastic.results <- data.frame(
+  Alpha = alpha.values,
+  Lambda = sapply(elastic.models, function(m) m$lambda.min),
+  CVAccuracy = sapply(elastic.models, function(m) 1 - min(m$cvm)),
+  NonzeroCoefficients = sapply(elastic.models, function(m) {
+    sum(coef(m, s = "lambda.min")[-1, 1] != 0)
+  })
+)
+
+knitr::kable(elastic.results, digits = 4)
+```
+
+### 16.3 Model Selection
+
+```{r elastic-selection}
+fit.ridge <- elastic.models[[1]]
+
+mixed.indices <- which(alpha.values > 0 & alpha.values < 1)
+
+best.elastic.index <- mixed.indices[
+  which.max(elastic.results$CVAccuracy[mixed.indices])
+]
+
+fit.elastic <- elastic.models[[best.elastic.index]]
+
+best.alpha <- alpha.values[best.elastic.index]
+
+ridge.cv <- elastic.results$CVAccuracy[1]
+elastic.cv <- elastic.results$CVAccuracy[best.elastic.index]
+
+data.frame(
+  Model = c("Ridge", "Elastic Net"),
+  Alpha = c(0, best.alpha),
+  Lambda = c(
+    fit.ridge$lambda.min,
+    fit.elastic$lambda.min
+  ),
+  CVAccuracy = c(ridge.cv, elastic.cv)
+) |>
+  knitr::kable(digits = 4)
+```
+
+### 16.4 Regularization Comparison
+
+```{r elastic-comparison-plot}
+ggplot(elastic.results, aes(x = Alpha, y = CVAccuracy)) +
+  geom_line(color = "#1DB954", linewidth = 1) +
+  geom_point(color = "#1DB954", size = 3) +
+  scale_x_continuous(breaks = alpha.values) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(
+    title = "Cross-Validation Performance by Elastic Net Mixing Parameter",
+    subtitle = "Alpha = 0: Ridge | Alpha = 1: LASSO",
+    x = expression(alpha),
+    y = "Cross-Validation Accuracy"
+  ) +
+  theme_minimal()
+```
+
+### 16.5 Coefficient Comparison
+
+```{r regularized-coefficients}
+coefficient.comparison <- data.frame(
+  Feature = rownames(coef(cv.lasso, s = "lambda.min")),
+  Ridge = as.numeric(coef(fit.ridge, s = "lambda.min")),
+  LASSO = as.numeric(coef(cv.lasso, s = "lambda.min")),
+  ElasticNet = as.numeric(coef(fit.elastic, s = "lambda.min"))
+)
+
+coefficient.comparison |>
+  filter(Feature != "(Intercept)") |>
+  knitr::kable(digits = 4)
+```
+
+Ridge and elastic net regularization produced minimal improvements over ordinary logistic regression. The best mixed elastic net model achieved a cross-validation accuracy of 67.49%, compared with 67.12% for ordinary logistic regression and 67.56% for LASSO. Although elastic net reduced the number of nonzero predictor coefficients from 23 to 19, this simplification did not translate into improved test accuracy.
+
+These findings suggest that regularization alone is insufficient to overcome the limitations of the additive logistic regression specification. In particular, both LASSO and elastic net eliminated the main effect of energy, despite its substantial predictive importance in the random forest. This motivates investigating nonlinear and interaction effects as alternative explanations for listener preferences.
+
+## 17. Nonlinear and Interaction Logistic Regression
+
+### 17.1 Motivation
+
+The previous logistic regression models assume that each predictor
+has an additive, linear relationship with the log-odds of liking
+a song. However, musical preferences may depend on combinations
+of audio characteristics rather than their individual effects alone.
+
+For example, a listener may prefer highly energetic songs only when
+they are also sufficiently danceable. Similarly, the effect of
+acousticness may differ depending on whether a song is primarily
+instrumental or vocal.
+
+We investigate the following hypothesized interactions:
+
+- Danceability and energy: the appeal of energetic music may depend
+  on its danceability.
+- Danceability and valence: positive-sounding music may be more
+  appealing when accompanied by a danceable rhythm.
+- Energy and loudness: the relationship between loudness and
+  preference may depend on the overall intensity of the song.
+- Acousticness and instrumentalness: preferences for acoustic music
+  may differ between instrumental and vocal songs.
+- Instrumentalness and speechiness: the listener's preference for
+  instrumental music may depend on the presence of spoken words.
+
+Additionally, the likelihood-ratio test conducted previously
+provided evidence of nonlinear relationships involving danceability,
+acousticness, and valence. We therefore investigate quadratic terms,
+interaction terms, and a combination of both.
+
+### 17.2 Model Specification
+
+The expanded logistic regression model takes the form
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=
+\beta_0
++
+\sum_{j=1}^{p}\beta_j x_{ij}
++
+\sum_{j\in Q}\gamma_j x_{ij}^2
++
+\sum_{(j,k)\in S}\delta_{jk}x_{ij}x_{ik},
+$$
+
+where $Q$ represents the selected predictors with quadratic effects
+and $S$ represents the selected pairs of interacting predictors.
+
+Quadratic terms allow the relationship between a predictor and the
+log-odds of preference to be nonlinear, while interaction terms
+allow the effect of one predictor to depend on the value of another.
+All corresponding main effects are retained in the expanded models.
+
+### 17.3 Model Fitting
+
+```{r interaction-models}
+fit.quadratic <- glm(
+  target ~ . +
+    I(danceability^2) +
+    I(acousticness^2) +
+    I(valence^2),
+  data = train.model,
+  family = binomial
+)
+
+fit.interaction <- glm(
+  target ~ . +
+    danceability:energy +
+    danceability:valence +
+    energy:loudness +
+    acousticness:instrumentalness +
+    instrumentalness:speechiness,
+  data = train.model,
+  family = binomial
+)
+
+fit.combined <- glm(
+  target ~ . +
+    I(danceability^2) +
+    I(acousticness^2) +
+    I(valence^2) +
+    danceability:energy +
+    danceability:valence +
+    energy:loudness +
+    acousticness:instrumentalness +
+    instrumentalness:speechiness,
+  data = train.model,
+  family = binomial
+)
+
+summary(fit.interaction)
+summary(fit.combined)
+```
+
+### 17.4 Likelihood-Ratio Tests
+
+```{r interaction-lrt}
+anova(
+  fit.logistic,
+  fit.quadratic,
+  test = "Chisq"
+)
+
+anova(
+  fit.logistic,
+  fit.interaction,
+  test = "Chisq"
+)
+
+anova(
+  fit.logistic,
+  fit.combined,
+  test = "Chisq"
+)
+
+anova(
+  fit.quadratic,
+  fit.combined,
+  test = "Chisq"
+)
+
+anova(
+  fit.interaction,
+  fit.combined,
+  test = "Chisq"
+)
+```
+
+The likelihood-ratio tests assess whether the additional quadratic
+and interaction terms improve model fit relative to the simpler
+nested models. However, improved training fit does not necessarily
+translate into improved predictive performance. We therefore
+evaluate each model using grouped cross-validation.
+
+### 17.5 Cross-Validation
+
+```{r expanded-logistic-cv}
+cv.logistic <- function(model.formula) {
+  prob <- rep(NA_real_, nrow(train.model))
+
+  for (k in sort(unique(folds))) {
+    fit <- glm(
+      model.formula,
+      data = train.model[folds != k, ],
+      family = binomial
+    )
+
+    prob[folds == k] <- predict(
+      fit,
+      newdata = train.model[folds == k, ],
+      type = "response"
+    )
+  }
+
+  pred <- ifelse(prob >= 0.5, "Liked", "Disliked")
+
+  list(
+    probabilities = prob,
+    accuracy = mean(pred == train.model$target)
+  )
+}
+
+quadratic.cv.fit <- cv.logistic(formula(fit.quadratic))
+interaction.cv.fit <- cv.logistic(formula(fit.interaction))
+combined.cv.fit <- cv.logistic(formula(fit.combined))
+
+quadratic.cv <- quadratic.cv.fit$accuracy
+interaction.cv <- interaction.cv.fit$accuracy
+combined.cv <- combined.cv.fit$accuracy
+
+nonlinear.results <- data.frame(
+  Model = c(
+    "Logistic",
+    "Quadratic Logistic",
+    "Interaction Logistic",
+    "Combined Logistic"
+  ),
+  CVAccuracy = c(
+    logistic.cv,
+    quadratic.cv,
+    interaction.cv,
+    combined.cv
+  ),
+  AIC = c(
+    AIC(fit.logistic),
+    AIC(fit.quadratic),
+    AIC(fit.interaction),
+    AIC(fit.combined)
+  ),
+  ResidualDeviance = c(
+    deviance(fit.logistic),
+    deviance(fit.quadratic),
+    deviance(fit.interaction),
+    deviance(fit.combined)
+  )
+)
+
+knitr::kable(nonlinear.results, digits = 4)
+```
+
+### 17.6 Estimated Nonlinear and Interaction Effects
+
+```{r interaction-coefficients}
+expanded.coefficients <- as.data.frame(
+  coef(summary(fit.combined))
+)
+
+expanded.coefficients$Term <- rownames(expanded.coefficients)
+
+expanded.coefficients |>
+  filter(
+    grepl(":", Term) |
+      grepl("I(", Term, fixed = TRUE)
+  ) |>
+  select(Term, everything()) |>
+  knitr::kable(digits = 4)
+```
+
+### 17.7 Regularization of the Expanded Model
+
+Although quadratic and interaction terms allow logistic regression
+to capture more complex relationships, they also increase the number
+of estimated coefficients and the potential for overfitting.
+
+We therefore apply elastic net regularization to the expanded
+logistic regression model to investigate whether coefficient
+shrinkage improves its generalization performance.
+
+```{r expanded-elastic-net}
+x.train.expanded <- model.matrix(
+  formula(fit.combined),
+  data = train.model
+)[, -1]
+
+expanded.alpha.values <- c(0, 0.25, 0.5, 0.75, 1)
+
+expanded.elastic.models <- lapply(
+  expanded.alpha.values,
+  function(a) {
+    cv.glmnet(
+      x.train.expanded,
+      y.train,
+      family = "binomial",
+      alpha = a,
+      foldid = folds,
+      type.measure = "class"
+    )
+  }
+)
+
+expanded.elastic.results <- data.frame(
+  Alpha = expanded.alpha.values,
+  Lambda = sapply(
+    expanded.elastic.models,
+    function(m) m$lambda.min
+  ),
+  CVAccuracy = sapply(
+    expanded.elastic.models,
+    function(m) 1 - min(m$cvm)
+  ),
+  NonzeroCoefficients = sapply(
+    expanded.elastic.models,
+    function(m) {
+      sum(coef(m, s = "lambda.min")[-1, 1] != 0)
+    }
+  )
+)
+
+knitr::kable(expanded.elastic.results, digits = 4)
+```
+
+```{r expanded-elastic-selection}
+best.expanded.index <- which.max(
+  expanded.elastic.results$CVAccuracy
+)
+
+fit.expanded.elastic <- expanded.elastic.models[[
+  best.expanded.index
+]]
+
+expanded.elastic.cv <- expanded.elastic.results$CVAccuracy[
+  best.expanded.index
+]
+
+expanded.best.alpha <- expanded.alpha.values[
+  best.expanded.index
+]
+
+expanded.best.alpha
+
+fit.expanded.elastic$lambda.min
+
+expanded.coef <- as.matrix(
+  coef(fit.expanded.elastic, s = "lambda.min")
+)
+
+expanded.coef[expanded.coef[, 1] != 0, , drop = FALSE]
+```
+
+Incorporating interaction terms substantially improved the performance of logistic regression. The interaction model achieved a cross-validation accuracy of 70.66%, while the combined quadratic and interaction model achieved 72.27%, compared with 67.12% for ordinary logistic regression. The combined model also increased test accuracy from 63.00% to 73.50% and reduced AIC from 2012.78 to 1817.39.
+
+The strongest evidence of interaction effects was observed between energy and loudness and between danceability and valence. In particular, the negative interaction between energy and loudness suggests that the relationship between energy and preference becomes less positive as loudness increases. This helps explain why energy exhibited little predictive value as a simple main effect but substantial importance in the random forest.
+
+Overall, the findings suggest that musical preferences depend on combinations of audio characteristics that are not adequately captured by an additive linear log-odds specification. The estimated effects represent associations specific to the listener rather than causal relationships.
+
+## 18. Updated Model Comparison
+
+### 18.1 Cross-Validation Performance
+
+We compare the original classifiers with the expanded logistic
+regression and regularization models using the same grouped
+five-fold cross-validation procedure. Model selection is based on
+cross-validation performance rather than test-set performance.
+
+```{r updated-cv-results}
+cv.results.all <- data.frame(
+  Model = c(
+    "Logistic",
+    "Ridge",
+    "LASSO",
+    "Elastic Net",
+    "Quadratic Logistic",
+    "Interaction Logistic",
+    "Combined Logistic",
+    "Expanded Regularized Logistic",
+    "Tree",
+    "RandomForest"
+  ),
+  CVAccuracy = c(
+    logistic.cv,
+    ridge.cv,
+    lasso.cv,
+    elastic.cv,
+    quadratic.cv,
+    interaction.cv,
+    combined.cv,
+    expanded.elastic.cv,
+    tree.cv,
+    max(rf.cv)
+  )
+)
+
+cv.results.all |>
+  arrange(desc(CVAccuracy)) |>
+  knitr::kable(digits = 4)
+
+best.model.all <- cv.results.all$Model[
+  which.max(cv.results.all$CVAccuracy)
+]
+
+best.model.all
+```
+
+### 18.2 Test-Set Predictions
+
+```{r updated-test-probabilities}
+x.test.expanded <- model.matrix(
+  formula(fit.combined),
+  data = test.model
+)[, -1]
+
+stopifnot(
+  identical(colnames(x.train), colnames(x.test)),
+  identical(
+    colnames(x.train.expanded),
+    colnames(x.test.expanded)
+  )
+)
+
+probabilities.all <- cbind(
+  Logistic = probabilities[, "Logistic"],
+
+  Ridge = as.numeric(
+    predict(
+      fit.ridge,
+      newx = x.test,
+      s = "lambda.min",
+      type = "response"
+    )
+  ),
+
+  LASSO = probabilities[, "LASSO"],
+
+  "Elastic Net" = as.numeric(
+    predict(
+      fit.elastic,
+      newx = x.test,
+      s = "lambda.min",
+      type = "response"
+    )
+  ),
+
+  "Quadratic Logistic" = predict(
+    fit.quadratic,
+    newdata = test.model,
+    type = "response"
+  ),
+
+  "Interaction Logistic" = predict(
+    fit.interaction,
+    newdata = test.model,
+    type = "response"
+  ),
+
+  "Combined Logistic" = predict(
+    fit.combined,
+    newdata = test.model,
+    type = "response"
+  ),
+
+  "Expanded Regularized Logistic" = as.numeric(
+    predict(
+      fit.expanded.elastic,
+      newx = x.test.expanded,
+      s = "lambda.min",
+      type = "response"
+    )
+  ),
+
+  Tree = probabilities[, "Tree"],
+
+  RandomForest = probabilities[, "RandomForest"]
+)
+
+stopifnot(
+  nrow(probabilities.all) == nrow(test.model),
+  !anyNA(probabilities.all),
+  all(probabilities.all >= 0),
+  all(probabilities.all <= 1)
+)
+
+head(probabilities.all)
+```
+
+### 18.3 Classification Performance
+
+```{r updated-classification-metrics}
+classification.metrics <- function(prob, actual) {
+  predicted <- ifelse(prob >= 0.5, "Liked", "Disliked")
+
+  tp <- sum(predicted == "Liked" & actual == "Liked")
+  tn <- sum(predicted == "Disliked" & actual == "Disliked")
+  fp <- sum(predicted == "Liked" & actual == "Disliked")
+  fn <- sum(predicted == "Disliked" & actual == "Liked")
+
+  safe.divide <- function(a, b) {
+    if (b == 0) NA_real_ else a / b
+  }
+
+  c(
+    Accuracy = mean(predicted == actual),
+    AUC = as.numeric(
+      auc(
+        roc(
+          actual,
+          prob,
+          levels = c("Disliked", "Liked"),
+          direction = "<",
+          quiet = TRUE
+        )
+      )
+    ),
+    Precision = safe.divide(tp, tp + fp),
+    Recall = safe.divide(tp, tp + fn),
+    Specificity = safe.divide(tn, tn + fp),
+    F1 = safe.divide(2 * tp, 2 * tp + fp + fn)
+  )
+}
+
+test.metrics <- t(
+  sapply(
+    colnames(probabilities.all),
+    function(m) {
+      classification.metrics(
+        probabilities.all[, m],
+        test.model$target
+      )
+    }
+  )
+)
+
+test.metrics <- data.frame(
+  Model = rownames(test.metrics),
+  test.metrics,
+  row.names = NULL
+)
+
+results.all <- cv.results.all |>
+  left_join(test.metrics, by = "Model") |>
+  rename(TestAccuracy = Accuracy) |>
+  arrange(desc(CVAccuracy))
+
+knitr::kable(results.all, digits = 4)
+```
+
+### 18.4 Model Performance Comparison
+
+```{r updated-model-comparison-plot}
+results.all |>
+  select(Model, CVAccuracy, TestAccuracy) |>
+  pivot_longer(
+    cols = -Model,
+    names_to = "Evaluation",
+    values_to = "Accuracy"
+  ) |>
+  mutate(
+    Evaluation = recode(
+      Evaluation,
+      CVAccuracy = "Cross-Validation",
+      TestAccuracy = "Test"
+    ),
+    Model = factor(
+      Model,
+      levels = rev(results.all$Model)
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = Model,
+      y = Accuracy,
+      fill = Evaluation
+    )
+  ) +
+  geom_col(
+    position = "dodge",
+    width = 0.75
+  ) +
+  geom_hline(
+    yintercept = mean(test$target == majority),
+    linetype = "dashed",
+    color = "gray40"
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "Cross-Validation" = "gray60",
+      "Test" = "#1DB954"
+    )
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Classification Performance Across Models",
+    subtitle = "Dashed line: training-majority classifier's test accuracy",
+    x = NULL,
+    y = "Accuracy",
+    fill = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 18.5 ROC Analysis
+
+```{r updated-roc}
+roc.models <- c(
+  "Logistic",
+  "LASSO",
+  "Elastic Net",
+  "Combined Logistic",
+  "Expanded Regularized Logistic",
+  "RandomForest"
+)
+
+roc.curves.all <- setNames(
+  lapply(roc.models, function(m) {
+    roc(
+      test.model$target,
+      probabilities.all[, m],
+      levels = c("Disliked", "Liked"),
+      direction = "<",
+      quiet = TRUE
+    )
+  }),
+  roc.models
+)
+
+ggroc(roc.curves.all, legacy.axes = TRUE, linewidth = 1) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "gray60"
+  ) +
+  labs(
+    title = "ROC Curves for Selected Classifiers",
+    x = "False Positive Rate",
+    y = "True Positive Rate",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+## 19. Predictive Probability Evaluation
+
+### 19.1 Motivation
+
+Although classification accuracy and ROC-AUC measure a model's
+ability to distinguish liked and disliked songs, they do not
+directly assess the reliability of predicted probabilities.
+
+In a recommendation setting, predicting that a listener has a
+95% probability of liking a song is substantially different from
+predicting a 51% probability, even though both predictions result
+in the same classification.
+
+We therefore evaluate the quality and calibration of predicted
+probabilities to determine whether the classifiers provide
+meaningful measures of predictive confidence.
+
+### 19.2 Probability-Based Evaluation Metrics
+
+The Brier score measures the mean squared difference between the
+predicted probability and observed binary response:
+
+$$
+\text{Brier Score}
+=
+\frac{1}{n}\sum_{i=1}^{n}(y_i-\hat{p}_i)^2.
+$$
+
+Log loss measures the negative log-likelihood of the observed
+responses under the predicted probabilities:
+
+$$
+\text{Log Loss}
+=
+-\frac{1}{n}\sum_{i=1}^{n}
+\left[
+y_i\log(\hat{p}_i)
++
+(1-y_i)\log(1-\hat{p}_i)
+\right].
+$$
+
+Lower values indicate better probabilistic predictions for both
+metrics. Log loss particularly penalizes highly confident
+incorrect predictions.
+
+```{r probability-metrics}
+y.test <- as.numeric(test.model$target == "Liked")
+
+probability.metrics <- function(prob, actual) {
+  epsilon <- 1e-15
+
+  prob.clipped <- pmin(
+    pmax(prob, epsilon),
+    1 - epsilon
+  )
+
+  c(
+    Brier = mean((actual - prob)^2),
+    LogLoss = -mean(
+      actual * log(prob.clipped) +
+        (1 - actual) * log(1 - prob.clipped)
+    )
+  )
+}
+
+probability.results <- t(
+  sapply(
+    colnames(probabilities.all),
+    function(m) {
+      probability.metrics(
+        probabilities.all[, m],
+        y.test
+      )
+    }
+  )
+)
+
+probability.results <- data.frame(
+  Model = rownames(probability.results),
+  probability.results,
+  row.names = NULL
+)
+
+baseline.prob <- mean(y.train)
+
+baseline.metrics <- probability.metrics(
+  rep(baseline.prob, length(y.test)),
+  y.test
+)
+
+probability.results <- bind_rows(
+  probability.results,
+  data.frame(
+    Model = "Baseline",
+    Brier = unname(baseline.metrics["Brier"]),
+    LogLoss = unname(baseline.metrics["LogLoss"])
+  )
+)
+
+probability.results |>
+  arrange(Brier) |>
+  knitr::kable(digits = 4)
+```
+
+### 19.3 Probability Calibration
+
+To assess calibration, we group predicted probabilities into
+intervals of width 0.1. Within each interval, we compare the
+average predicted probability with the observed proportion of
+liked songs.
+
+A well-calibrated classifier should produce points close to the
+45-degree reference line.
+
+```{r calibration-data}
+probability.data <- as.data.frame(probabilities.all)
+
+probability.data$Actual <- y.test
+
+probability.long <- probability.data |>
+  pivot_longer(
+    cols = -Actual,
+    names_to = "Model",
+    values_to = "Probability"
+  )
+
+calibration.data <- probability.long |>
+  mutate(
+    Bin = cut(
+      Probability,
+      breaks = seq(0, 1, by = 0.1),
+      include.lowest = TRUE
+    )
+  ) |>
+  group_by(Model, Bin) |>
+  summarise(
+    MeanProbability = mean(Probability),
+    ObservedFrequency = mean(Actual),
+    Count = n(),
+    .groups = "drop"
+  )
+
+calibration.data |>
+  filter(Model == best.model.all) |>
+  knitr::kable(digits = 3)
+```
+
+```{r calibration-plot, fig.width=9, fig.height=7}
+calibration.models <- unique(c(
+  "Logistic",
+  "Elastic Net",
+  "Combined Logistic",
+  "Expanded Regularized Logistic",
+  "RandomForest",
+  best.model.all
+))
+
+calibration.data |>
+  filter(Model %in% calibration.models) |>
+  ggplot(
+    aes(
+      x = MeanProbability,
+      y = ObservedFrequency
+    )
+  ) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(
+    color = "#1DB954",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(size = Count),
+    color = "#1DB954"
+  ) +
+  facet_wrap(~ Model, ncol = 3) +
+  scale_x_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.25)
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.25)
+  ) +
+  coord_equal() +
+  labs(
+    title = "Calibration of Predicted Song Preferences",
+    subtitle = "Point size represents the number of observations in each bin",
+    x = "Mean Predicted Probability",
+    y = "Observed Proportion Liked",
+    size = "Songs"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 19.5 Distribution of Predicted Probabilities
+
+```{r probability-distributions, fig.width=9, fig.height=7}
+probability.long |>
+  filter(Model %in% calibration.models) |>
+  mutate(
+    Actual = factor(
+      Actual,
+      levels = c(0, 1),
+      labels = c("Disliked", "Liked")
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = Probability,
+      fill = Actual
+    )
+  ) +
+  geom_histogram(
+    bins = 20,
+    position = "identity",
+    alpha = 0.5
+  ) +
+  facet_wrap(~ Model, ncol = 3) +
+  scale_fill_manual(
+    values = c(
+      "Disliked" = "gray60",
+      "Liked" = "#1DB954"
+    )
+  ) +
+  geom_vline(
+    xintercept = 0.5,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Predicted Probability Distributions by True Preference",
+    x = "Predicted Probability of Liking",
+    y = "Number of Songs",
+    fill = "Actual Preference"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Random forest achieved the strongest probabilistic predictive performance, with a Brier score of 0.1635 and log loss of 0.5005. These represent reductions of approximately 34.7% and 27.9%, respectively, relative to the constant-probability baseline.
+
+Although random forest produced the most accurate probability estimates according to these scoring rules, calibration analysis revealed a tendency toward underconfidence. Songs assigned relatively low probabilities of being liked were generally liked less frequently than predicted, whereas songs assigned high probabilities were generally liked more frequently than predicted. Consequently, the model provides informative preference scores, but its predicted probabilities should not be interpreted as perfectly calibrated estimates of individual outcomes.
+
+## 20. Classification Confidence Analysis
+
+### 20.1 Defining Classification Confidence
+
+For each song, we define classification confidence as the predicted
+probability assigned to the more likely outcome:
+
+$$
+C_i = \max(\hat{p}_i,1-\hat{p}_i).
+$$
+
+For example, a predicted probability of liking a song of 0.90
+corresponds to a classification confidence of 0.90 for the liked
+class. Similarly, a predicted probability of 0.10 corresponds to
+a classification confidence of 0.90 for the disliked class.
+
+We investigate whether observations with higher classification
+confidence are more accurately classified. This allows us to
+evaluate the trade-off between prediction reliability and the
+proportion of songs for which the model is willing to make a
+classification.
+
+### 20.2 Confidence Threshold Evaluation
+
+```{r confidence-analysis}
+confidence.data <- probability.long |>
+  mutate(
+    Predicted = as.integer(Probability >= 0.5),
+    Confidence = pmax(Probability, 1 - Probability),
+    Correct = Predicted == Actual
+  )
+
+thresholds <- seq(0.5, 0.95, by = 0.05)
+
+confidence.results <- bind_rows(
+  lapply(
+    colnames(probabilities.all),
+    function(m) {
+      model.data <- confidence.data |>
+        filter(Model == m)
+
+      bind_rows(
+        lapply(thresholds, function(t) {
+          retained <- model.data |>
+            filter(Confidence >= t)
+
+          data.frame(
+            Model = m,
+            Threshold = t,
+            Retained = nrow(retained),
+            Coverage = nrow(retained) / nrow(model.data),
+            Accuracy = if (nrow(retained) > 0) {
+              mean(retained$Correct)
+            } else {
+              NA_real_
+            }
+          )
+        })
+      )
+    }
+  )
+)
+
+confidence.results |>
+  filter(Model == best.model.all) |>
+  knitr::kable(digits = 3)
+```
+
+### 20.3 Confidence and Classification Performance
+
+```{r confidence-threshold-plot, fig.width=9, fig.height=6}
+confidence.results |>
+  filter(Model %in% calibration.models) |>
+  select(Model, Threshold, Accuracy, Coverage) |>
+  pivot_longer(
+    cols = c(Accuracy, Coverage),
+    names_to = "Metric",
+    values_to = "Value"
+  ) |>
+  ggplot(
+    aes(
+      x = Threshold,
+      y = Value,
+      color = Metric
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  facet_wrap(~ Model, ncol = 3) +
+  scale_color_manual(
+    values = c(
+      "Accuracy" = "#1DB954",
+      "Coverage" = "gray50"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    breaks = seq(0.5, 0.9, 0.1)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Classification Accuracy and Coverage by Confidence Threshold",
+    x = "Minimum Classification Confidence",
+    y = "Proportion",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 20.4 Confidence-Based Recommendation Strategy
+
+In a practical recommendation setting, a streaming platform may
+choose to recommend only songs whose predicted probability of
+being liked exceeds a specified threshold.
+
+We investigate how increasing the recommendation threshold affects
+both the number of recommendations and the proportion of
+recommended songs that are actually liked.
+
+```{r recommendation-thresholds}
+recommendation.thresholds <- bind_rows(
+  lapply(
+    colnames(probabilities.all),
+    function(m) {
+      model.data <- probability.long |>
+        filter(Model == m)
+
+      bind_rows(
+        lapply(thresholds, function(t) {
+          recommended <- model.data |>
+            filter(Probability >= t)
+
+          data.frame(
+            Model = m,
+            Threshold = t,
+            Recommended = nrow(recommended),
+            Coverage = nrow(recommended) / nrow(model.data),
+            Precision = if (nrow(recommended) > 0) {
+              mean(recommended$Actual)
+            } else {
+              NA_real_
+            }
+          )
+        })
+      )
+    }
+  )
+)
+
+recommendation.thresholds |>
+  filter(Model == best.model.all) |>
+  knitr::kable(digits = 3)
+```
+
+```{r recommendation-threshold-plot}
+recommendation.thresholds |>
+  filter(Model == best.model.all) |>
+  select(Threshold, Precision, Coverage) |>
+  pivot_longer(
+    cols = c(Precision, Coverage),
+    names_to = "Metric",
+    values_to = "Value"
+  ) |>
+  ggplot(
+    aes(
+      x = Threshold,
+      y = Value,
+      color = Metric
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_manual(
+    values = c(
+      "Precision" = "#1DB954",
+      "Coverage" = "gray50"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Recommendation Quality by Probability Threshold",
+    subtitle = paste("Selected Model:", best.model.all),
+    x = "Minimum Predicted Probability of Liking",
+    y = "Proportion",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+The classification confidence analysis demonstrates a clear relationship between predictive confidence and observed accuracy. While the random forest achieved an overall test accuracy of 76.75%, restricting classifications to observations with confidence scores of at least 0.75 increased accuracy to 92.1%, while retaining 37.8% of the test observations.
+
+A similar relationship was observed for the recommendation strategy. Recommending songs with predicted probabilities of liking of at least 0.75 produced 80 recommendations, of which 72 were actually liked. These results illustrate how a recommendation platform could prioritize higher-confidence predictions to improve recommendation quality, although doing so reduces the number of available recommendations. The optimal threshold would depend on the platform's objectives and should be selected using independent validation data.
+
+## 21. Personalized Song Recommendation Analysis
+
+### 21.1 Recommendation Strategy
+
+The primary practical objective of this project is to improve
+personalized music recommendations using song audio characteristics.
+
+Rather than recommending every song classified as liked, we rank
+candidate songs in descending order of their predicted probabilities
+of being liked. This allows the recommendation system to prioritize
+songs that the listener is most likely to enjoy.
+
+For a candidate set of songs, the recommendation strategy selects
+the top $K$ songs according to their estimated probabilities:
+
+$$
+\hat{p}_{(1)} \geq \hat{p}_{(2)} \geq \cdots \geq \hat{p}_{(K)}.
+$$
+
+We evaluate this strategy using the held-out test set, treating
+these songs as candidate recommendations.
+
+### 21.2 Candidate Song Ranking
+
+```{r recommendation-ranking}
+recommendation.base <- data.frame(
+  RowID = seq_len(nrow(test)),
+  Song = test$song_title,
+  Artist = test$artist,
+  SongID = test$song_id,
+  Actual = as.numeric(test$target == "Liked")
+)
+
+candidate.songs <- recommendation.base |>
+  distinct(SongID, .keep_all = TRUE)
+
+recommendation.lists <- bind_rows(
+  lapply(
+    colnames(probabilities.all),
+    function(m) {
+      candidate.songs |>
+        mutate(
+          Model = m,
+          Probability = probabilities.all[RowID, m]
+        ) |>
+        arrange(desc(Probability), SongID) |>
+        mutate(Rank = row_number())
+    }
+  )
+)
+
+nrow(candidate.songs)
+
+head(recommendation.lists)
+```
+
+### 21.3 Recommended Playlist
+
+```{r top-ten-recommendations}
+top.recommendations <- recommendation.lists |>
+  filter(Model == best.model.all) |>
+  slice_head(n = 10) |>
+  mutate(
+    ActualPreference = ifelse(
+      Actual == 1,
+      "Liked",
+      "Disliked"
+    ),
+    Probability = scales::percent(
+      Probability,
+      accuracy = 0.1
+    )
+  ) |>
+  select(
+    Rank,
+    Song,
+    Artist,
+    Probability,
+    ActualPreference
+  )
+
+knitr::kable(
+  top.recommendations,
+  caption = paste(
+    "Top Ten Song Recommendations from",
+    best.model.all
+  )
+)
+```
+
+### 21.4 Recommendation Performance
+
+We evaluate recommendation quality using Precision@$K$, which
+measures the proportion of the top $K$ recommended songs that are
+actually liked:
+
+$$
+\text{Precision@}K
+=
+\frac{1}{K}
+\sum_{i=1}^{K}y_{(i)},
+$$
+
+where $y_{(i)}$ denotes the observed preference of the song ranked
+in position $i$.
+
+We evaluate multiple playlist sizes to investigate whether
+recommendation quality decreases as less highly ranked songs
+are included.
+
+```{r precision-at-k}
+k.values <- c(5, 10, 20, 50, 100)
+
+precision.k.results <- bind_rows(
+  lapply(
+    colnames(probabilities.all),
+    function(m) {
+      ranked <- recommendation.lists |>
+        filter(Model == m) |>
+        arrange(Rank)
+
+      bind_rows(
+        lapply(k.values, function(k) {
+          top.k <- head(ranked, k)
+
+          data.frame(
+            Model = m,
+            K = k,
+            Precision = if (nrow(top.k) == k) {
+              mean(top.k$Actual)
+            } else {
+              NA_real_
+            }
+          )
+        })
+      )
+    }
+  )
+)
+
+precision.k.results |>
+  pivot_wider(
+    names_from = K,
+    values_from = Precision,
+    names_prefix = "Precision@"
+  ) |>
+  knitr::kable(digits = 3)
+```
+
+### 21.5 Recommendation Lift
+
+To assess the practical improvement provided by the classifiers,
+we compare Precision@$K$ against the expected precision obtained
+by randomly selecting songs from the candidate set.
+
+Recommendation lift is defined as
+
+$$
+\text{Lift@}K
+=
+\frac{\text{Precision@}K}
+{\text{Baseline Precision}}.
+$$
+
+A lift greater than one indicates that the model recommends
+liked songs more frequently than random selection.
+
+```{r recommendation-lift}
+random.precision <- mean(candidate.songs$Actual)
+
+random.precision
+
+precision.k.results <- precision.k.results |>
+  mutate(
+    Baseline = random.precision,
+    Lift = Precision / Baseline,
+    Improvement = Precision - Baseline
+  )
+
+precision.k.results |>
+  filter(Model == best.model.all) |>
+  knitr::kable(digits = 3)
+```
+
+### 21.6 Recommendation Performance Visualization
+
+```{r precision-at-k-plot}
+precision.k.results |>
+  filter(Model %in% calibration.models) |>
+  ggplot(
+    aes(
+      x = K,
+      y = Precision,
+      color = Model
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  geom_hline(
+    yintercept = random.precision,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  scale_x_continuous(
+    breaks = k.values
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Recommendation Quality Across Playlist Sizes",
+    subtitle = "Dashed line represents expected random recommendation precision",
+    x = "Number of Recommended Songs (K)",
+    y = "Precision@K",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 21.7 Cumulative Recommendation Gains
+
+```{r cumulative-gains}
+gains.data <- recommendation.lists |>
+  group_by(Model) |>
+  arrange(Rank, .by_group = TRUE) |>
+  mutate(
+    FractionRecommended = Rank / n(),
+    FractionLikedRetrieved = cumsum(Actual) / sum(Actual)
+  ) |>
+  ungroup()
+
+gains.data |>
+  filter(Model %in% calibration.models) |>
+  ggplot(
+    aes(
+      x = FractionRecommended,
+      y = FractionLikedRetrieved,
+      color = Model
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  coord_equal() +
+  labs(
+    title = "Cumulative Gains from Ranked Recommendations",
+    subtitle = "Dashed line represents random song selection",
+    x = "Proportion of Candidate Songs Recommended",
+    y = "Proportion of Liked Songs Retrieved",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+The random forest demonstrated substantial practical value when used to rank candidate songs by their predicted probabilities of being liked. All ten of its highest-ranked recommendations were actually liked by the listener. More importantly, the model maintained recommendation precision of 95%, 92%, and 89% for playlists containing 20, 50, and 100 songs, respectively.
+
+The expected precision of randomly selecting songs from the 397-song candidate set was 48.1%. Consequently, the random forest achieved a recommendation lift of 1.91 for a 50-song playlist, identifying 46 liked songs compared with approximately 24 expected under random selection.
+
+These findings demonstrate that audio-based classification models can be used not only to predict binary preferences but also to prioritize relevant songs within a candidate catalog. However, the results represent a proof of concept for one listener and should not be interpreted as evidence of equivalent performance across a broader user population.
+
+## 22. Comprehensive Performance Summary
+
+```{r comprehensive-results}
+precision.ten <- precision.k.results |>
+  filter(K == 10) |>
+  select(Model, Precision, Lift) |>
+  rename(
+    PrecisionAt10 = Precision,
+    LiftAt10 = Lift
+  )
+
+final.results <- results.all |>
+  left_join(
+    probability.results,
+    by = "Model"
+  ) |>
+  left_join(
+    precision.ten,
+    by = "Model"
+  ) |>
+  select(
+    Model,
+    CVAccuracy,
+    TestAccuracy,
+    AUC,
+    Brier,
+    LogLoss,
+    PrecisionAt10,
+    LiftAt10
+  ) |>
+  arrange(desc(CVAccuracy))
+
+knitr::kable(
+  final.results,
+  digits = 4,
+  caption = "Comprehensive Classification, Probability, and Recommendation Performance"
+)
+```
+
+## 23. Interaction Effect Visualizations
+
+### 23.1 Motivation
+
+The expanded logistic regression analysis identified several
+statistically significant interactions between audio characteristics.
+However, interaction coefficients alone are difficult to interpret
+because the relationship between a predictor and listener preference
+depends on the values of other predictors.
+
+We therefore visualize fitted probabilities across combinations
+of selected audio characteristics to understand how these
+relationships influence the model's predictions.
+
+These visualizations describe conditional associations learned
+by the model rather than causal effects.
+
+### 23.2 Reference Song Profile
+
+```{r reference-profile}
+reference.song <- train.model[1, , drop = FALSE] |>
+  select(-target)
+
+for (v in names(reference.song)) {
+  if (is.numeric(train.model[[v]])) {
+    reference.song[[v]] <- median(train.model[[v]])
+  } else if (is.factor(train.model[[v]])) {
+    reference.song[[v]] <- factor(
+      names(which.max(table(train.model[[v]]))),
+      levels = levels(train.model[[v]])
+    )
+  }
+}
+
+knitr::kable(reference.song, digits = 3)
+```
+
+### 23.3 Conditional Prediction Framework
+
+```{r interaction-plot-function}
+interaction.predictions <- function(
+    focal,
+    moderator,
+    model = fit.combined
+) {
+  focal.range <- seq(
+    quantile(train.model[[focal]], 0.05),
+    quantile(train.model[[focal]], 0.95),
+    length.out = 100
+  )
+
+  moderator.values <- as.numeric(
+    quantile(
+      train.model[[moderator]],
+      c(0.25, 0.50, 0.75)
+    )
+  )
+
+  bind_rows(
+    lapply(seq_along(moderator.values), function(j) {
+      newdata <- reference.song[
+        rep(1, length(focal.range)),
+        ,
+        drop = FALSE
+      ]
+
+      newdata[[focal]] <- focal.range
+      newdata[[moderator]] <- moderator.values[j]
+
+      prediction <- predict(
+        model,
+        newdata = newdata,
+        type = "link",
+        se.fit = TRUE
+      )
+
+      data.frame(
+        Focal = focal.range,
+        Moderator = factor(
+          paste0(
+            c("Low", "Medium", "High")[j],
+            " (",
+            round(moderator.values[j], 3),
+            ")"
+          ),
+          levels = paste0(
+            c("Low", "Medium", "High"),
+            " (",
+            round(moderator.values, 3),
+            ")"
+          )
+        ),
+        Probability = plogis(prediction$fit),
+        Lower = plogis(
+          prediction$fit - 1.96 * prediction$se.fit
+        ),
+        Upper = plogis(
+          prediction$fit + 1.96 * prediction$se.fit
+        )
+      )
+    })
+  )
+}
+
+plot.interaction <- function(
+    focal,
+    moderator,
+    focal.label,
+    moderator.label
+) {
+  interaction.predictions(focal, moderator) |>
+    ggplot(
+      aes(
+        x = Focal,
+        y = Probability,
+        color = Moderator,
+        fill = Moderator
+      )
+    ) +
+    geom_ribbon(
+      aes(ymin = Lower, ymax = Upper),
+      alpha = 0.12,
+      color = NA
+    ) +
+    geom_line(linewidth = 1.1) +
+    scale_color_manual(
+      values = c("#5790CE", "gray50", "#1DB954")
+    ) +
+    scale_fill_manual(
+      values = c("#5790CE", "gray50", "#1DB954")
+    ) +
+    scale_y_continuous(
+      limits = c(0, 1),
+      labels = scales::label_percent()
+    ) +
+    labs(
+      title = paste(focal.label, "and", moderator.label),
+      x = focal.label,
+      y = "Predicted Probability of Liking",
+      color = moderator.label,
+      fill = moderator.label
+    ) +
+    theme_minimal() +
+    theme(legend.position = "bottom")
+}
+```
+
+### 23.4 Energy and Loudness
+
+```{r energy-loudness-interaction}
+p.energy.loudness <- plot.interaction(
+  focal = "energy",
+  moderator = "loudness",
+  focal.label = "Energy",
+  moderator.label = "Loudness (dB)"
+)
+
+p.energy.loudness
+```
+
+### 23.5 Danceability and Valence
+
+```{r danceability-valence-interaction}
+p.danceability.valence <- plot.interaction(
+  focal = "danceability",
+  moderator = "valence",
+  focal.label = "Danceability",
+  moderator.label = "Valence"
+)
+
+p.danceability.valence
+```
+
+### 23.6 Danceability and Energy
+
+```{r danceability-energy-interaction}
+p.danceability.energy <- plot.interaction(
+  focal = "danceability",
+  moderator = "energy",
+  focal.label = "Danceability",
+  moderator.label = "Energy"
+)
+
+p.danceability.energy
+```
+
+### 23.7 Additional Interaction Effects
+
+```{r additional-interactions}
+p.acoustic.instrumental <- plot.interaction(
+  focal = "instrumentalness",
+  moderator = "acousticness",
+  focal.label = "Instrumentalness",
+  moderator.label = "Acousticness"
+)
+
+p.instrumental.speech <- plot.interaction(
+  focal = "instrumentalness",
+  moderator = "speechiness",
+  focal.label = "Instrumentalness",
+  moderator.label = "Speechiness"
+)
+
+p.acoustic.instrumental
+p.instrumental.speech
+```
+
+### 23.8 Two-Dimensional Interaction Surfaces
+
+```{r interaction-heatmap-function}
+plot.interaction.surface <- function(
+    first,
+    second,
+    first.label,
+    second.label
+) {
+  prediction.grid <- expand.grid(
+    First = seq(
+      quantile(train.model[[first]], 0.01),
+      quantile(train.model[[first]], 0.99),
+      length.out = 100
+    ),
+    Second = seq(
+      quantile(train.model[[second]], 0.01),
+      quantile(train.model[[second]], 0.99),
+      length.out = 100
+    )
+  )
+
+  newdata <- reference.song[
+    rep(1, nrow(prediction.grid)),
+    ,
+    drop = FALSE
+  ]
+
+  newdata[[first]] <- prediction.grid$First
+  newdata[[second]] <- prediction.grid$Second
+
+  prediction.grid$Probability <- predict(
+    fit.combined,
+    newdata = newdata,
+    type = "response"
+  )
+
+  ggplot(
+    prediction.grid,
+    aes(x = First, y = Second)
+  ) +
+    geom_raster(aes(fill = Probability)) +
+    geom_contour(
+      aes(z = Probability),
+      breaks = c(0.25, 0.5, 0.75),
+      color = "white",
+      linewidth = 0.5
+    ) +
+    geom_point(
+      data = train.model,
+      aes(
+        x = .data[[first]],
+        y = .data[[second]]
+      ),
+      inherit.aes = FALSE,
+      color = "black",
+      alpha = 0.12,
+      size = 0.6
+    ) +
+    scale_fill_gradient(
+      low = "gray90",
+      high = "#1DB954",
+      limits = c(0, 1),
+      labels = scales::label_percent()
+    ) +
+    labs(
+      title = paste(first.label, "and", second.label),
+      subtitle = "Conditional predictions with observed training features",
+      x = first.label,
+      y = second.label,
+      fill = "P(Liked)"
+    ) +
+    theme_minimal()
+}
+```
+
+```{r interaction-heatmaps}
+plot.interaction.surface(
+  "energy",
+  "loudness",
+  "Energy",
+  "Loudness (dB)"
+)
+
+plot.interaction.surface(
+  "danceability",
+  "valence",
+  "Danceability",
+  "Valence"
+)
+```
+
+Interaction visualizations reveal that the relationships between audio characteristics and listener preference are strongly conditional on other musical features. In particular, increasing energy substantially increases predicted preference for relatively quiet songs, whereas this relationship weakens and becomes slightly negative at higher loudness levels. This helps explain why energy exhibited little predictive value in the additive logistic models despite its substantial importance in the random forest.
+
+The interaction between danceability and valence also reveals nonlinear and crossing relationships. Higher valence is associated with greater predicted preference at low danceability levels, while the opposite relationship emerges at high danceability levels. These findings suggest that the listener's preferences cannot be adequately characterized by independent, monotonic relationships between individual audio features. Instead, combinations of musical characteristics provide important predictive information.
+
+These visualizations represent conditional predictions for a reference song profile rather than causal effects, and some feature combinations may be less common in the observed dataset.
+
+## 24. Random Forest Model Interpretation
+
+### 24.1 Motivation
+
+Permutation importance identifies which audio characteristics
+contribute most strongly to the random forest's predictive
+performance. However, importance scores do not reveal the direction
+or functional form of the relationships between audio characteristics
+and listener preference.
+
+We therefore use partial dependence and accumulated local effects
+plots to investigate the relationships learned by the random forest
+for its most important predictors.
+
+These methods allow us to examine nonlinear relationships that
+would not necessarily be captured by ordinary logistic regression.
+
+### 24.2 Partial Dependence Analysis
+
+```{r partial-dependence-function}
+rf.features <- train.model |>
+  select(-target)
+
+partial.dependence <- function(
+    feature,
+    grid.size = 50
+) {
+  feature.grid <- unique(
+    as.numeric(
+      quantile(
+        rf.features[[feature]],
+        probs = seq(0.01, 0.99, length.out = grid.size)
+      )
+    )
+  )
+
+  data.frame(
+    Feature = feature,
+    Value = feature.grid,
+    Probability = sapply(feature.grid, function(z) {
+      newdata <- rf.features
+      newdata[[feature]] <- z
+
+      mean(
+        predict(
+          fit.rf,
+          newdata = newdata,
+          type = "prob"
+        )[, "Liked"]
+      )
+    })
+  )
+}
+```
+
+```{r rf-partial-dependence, fig.width=9, fig.height=7}
+important.features <- c(
+  "instrumentalness",
+  "loudness",
+  "speechiness",
+  "energy",
+  "danceability",
+  "acousticness"
+)
+
+feature.labels <- c(
+  instrumentalness = "Instrumentalness",
+  loudness = "Loudness (dB)",
+  speechiness = "Speechiness",
+  energy = "Energy",
+  danceability = "Danceability",
+  acousticness = "Acousticness"
+)
+
+pdp.data <- bind_rows(
+  lapply(
+    important.features,
+    partial.dependence
+  )
+)
+
+pdp.data |>
+  mutate(
+    Feature = factor(
+      Feature,
+      levels = important.features,
+      labels = unname(feature.labels[important.features])
+    )
+  ) |>
+  ggplot(
+    aes(x = Value, y = Probability)
+  ) +
+  geom_line(
+    color = "#1DB954",
+    linewidth = 1
+  ) +
+  geom_point(
+    color = "#1DB954",
+    size = 1.2
+  ) +
+  facet_wrap(
+    ~ Feature,
+    scales = "free_x",
+    ncol = 2
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Random Forest Partial Dependence",
+    subtitle = "Average predictions across observed training profiles",
+    x = "Audio Feature Value",
+    y = "Average Predicted Probability of Liking"
+  ) +
+  theme_minimal()
+```
+
+### 24.3 Instrumentalness on a Transformed Scale
+
+```{r instrumentalness-pdp}
+pdp.data |>
+  filter(Feature == "instrumentalness") |>
+  mutate(
+    LogInstrumentalness = log10(Value + 1e-6)
+  ) |>
+  ggplot(
+    aes(
+      x = LogInstrumentalness,
+      y = Probability
+    )
+  ) +
+  geom_line(
+    color = "#1DB954",
+    linewidth = 1
+  ) +
+  geom_point(
+    color = "#1DB954",
+    size = 1.5
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Partial Dependence of Instrumentalness",
+    x = expression(log[10](Instrumentalness + 10^{-6})),
+    y = "Average Predicted Probability of Liking"
+  ) +
+  theme_minimal()
+```
+
+### 24.4 Accumulated Local Effects
+
+Partial dependence may evaluate combinations of predictors that
+are uncommon in the observed data, particularly when predictors
+are correlated.
+
+To complement partial dependence, we calculate accumulated local
+effects, which estimate changes in predictions over local intervals
+of the observed feature distribution. The resulting effects are
+centered around zero and expressed on the predicted-probability scale.
+
+```{r ale-function}
+ale.effects <- function(
+    feature,
+    bins = 20
+) {
+  x <- rf.features[[feature]]
+
+  breaks <- unique(
+    as.numeric(
+      quantile(
+        x,
+        probs = seq(0, 1, length.out = bins + 1)
+      )
+    )
+  )
+
+  if (length(breaks) < 2) {
+    stop("Feature has insufficient distinct values")
+  }
+
+  intervals <- cut(
+    x,
+    breaks = breaks,
+    include.lowest = TRUE,
+    labels = FALSE
+  )
+
+  local.effects <- numeric(length(breaks) - 1)
+  counts <- numeric(length(breaks) - 1)
+
+  for (j in seq_along(local.effects)) {
+    idx <- which(intervals == j)
+
+    counts[j] <- length(idx)
+
+    if (length(idx) == 0) {
+      stop("Empty interval: try a smaller number of bins")
+    }
+
+    lower.data <- rf.features[idx, , drop = FALSE]
+    upper.data <- rf.features[idx, , drop = FALSE]
+
+    lower.data[[feature]] <- breaks[j]
+    upper.data[[feature]] <- breaks[j + 1]
+
+    lower.prob <- predict(
+      fit.rf,
+      newdata = lower.data,
+      type = "prob"
+    )[, "Liked"]
+
+    upper.prob <- predict(
+      fit.rf,
+      newdata = upper.data,
+      type = "prob"
+    )[, "Liked"]
+
+    local.effects[j] <- mean(
+      upper.prob - lower.prob
+    )
+  }
+
+  cumulative.effects <- c(0, cumsum(local.effects))
+
+  midpoint.effects <- (
+    head(cumulative.effects, -1) +
+    tail(cumulative.effects, -1)
+  ) / 2
+
+  centering.constant <- weighted.mean(
+    midpoint.effects,
+    counts
+  )
+
+  data.frame(
+    Feature = feature,
+    Value = breaks,
+    ALE = cumulative.effects - centering.constant
+  )
+}
+```
+
+```{r ale-plots, fig.width=9, fig.height=7}
+ale.data <- bind_rows(
+  lapply(
+    important.features,
+    function(v) ale.effects(v, bins = 15)
+  )
+)
+
+ale.data |>
+  mutate(
+    Feature = factor(
+      Feature,
+      levels = important.features,
+      labels = unname(feature.labels[important.features])
+    )
+  ) |>
+  ggplot(
+    aes(x = Value, y = ALE)
+  ) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(
+    color = "#1DB954",
+    linewidth = 1
+  ) +
+  geom_point(
+    color = "#1DB954",
+    size = 1.5
+  ) +
+  facet_wrap(
+    ~ Feature,
+    scales = "free_x",
+    ncol = 2
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Accumulated Local Effects of Audio Features",
+    subtitle = "Centered effects on random forest predicted probabilities",
+    x = "Audio Feature Value",
+    y = "Centered ALE"
+  ) +
+  theme_minimal()
+```
+
+### 24.5 Two-Dimensional Partial Dependence
+
+```{r rf-two-dimensional-pdp}
+rf.pdp.surface <- function(
+    first,
+    second,
+    grid.size = 15
+) {
+  grid <- expand.grid(
+    First = unique(
+      as.numeric(
+        quantile(
+          rf.features[[first]],
+          seq(0.05, 0.95, length.out = grid.size)
+        )
+      )
+    ),
+    Second = unique(
+      as.numeric(
+        quantile(
+          rf.features[[second]],
+          seq(0.05, 0.95, length.out = grid.size)
+        )
+      )
+    )
+  )
+
+  grid$Probability <- vapply(
+    seq_len(nrow(grid)),
+    function(i) {
+      newdata <- rf.features
+
+      newdata[[first]] <- grid$First[i]
+      newdata[[second]] <- grid$Second[i]
+
+      mean(
+        predict(
+          fit.rf,
+          newdata = newdata,
+          type = "prob"
+        )[, "Liked"]
+      )
+    },
+    numeric(1)
+  )
+
+  grid
+}
+
+rf.energy.loudness <- rf.pdp.surface(
+  "energy",
+  "loudness"
+)
+
+ggplot(
+  rf.energy.loudness,
+  aes(
+    x = First,
+    y = Second,
+    color = Probability
+  )
+) +
+  geom_point(size = 5) +
+  scale_color_gradient(
+    low = "gray80",
+    high = "#1DB954",
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Random Forest: Energy and Loudness",
+    x = "Energy",
+    y = "Loudness (dB)",
+    color = "Average P(Liked)"
+  ) +
+  theme_minimal()
+```
+
+Partial dependence and accumulated local effects analyses reveal substantial nonlinear relationships between audio characteristics and predicted listener preference. Instrumentalness exhibits a particularly strong positive relationship, with predicted preference increasing sharply at relatively small instrumentalness values. This finding is consistent with instrumentalness being the first splitting variable in the classification tree and the most important predictor in the random forest.
+
+Speechiness generally exhibits a positive relationship with predicted preference, while relatively high loudness and acousticness are associated with lower predicted preference. Energy exhibits a nonlinear relationship, increasing predicted preference at lower energy levels before leveling off and declining at higher values.
+
+The accumulated local effects analysis complements partial dependence by reducing extrapolation across unlikely combinations of correlated predictors. Together, these analyses demonstrate that the random forest captures complex relationships that are not adequately represented by additive linear logistic regression.
+
+## 25. Generalization to Unseen Artists
+
+### 25.1 Motivation
+
+The primary validation procedure groups observations by artist
+and song title to prevent different recordings of the same song
+from appearing in both training and validation datasets.
+
+However, songs from the same artist may still appear across
+different folds. Because artists often share consistent musical
+characteristics across their songs, this could make prediction
+easier for artists already represented in the training data.
+
+We therefore perform an additional cross-validation analysis
+in which all songs from the same artist are assigned to the
+same fold. This evaluates whether the models generalize to
+songs from artists not represented during model training.
+
+### 25.2 Artist Overlap
+
+```{r artist-overlap}
+artist.overlap <- intersect(
+  unique(train$artist),
+  unique(test$artist)
+)
+
+artist.summary <- data.frame(
+  Metric = c(
+    "Unique Training Artists",
+    "Unique Test Artists",
+    "Artists in Both Sets",
+    "Test Songs by Previously Represented Artists",
+    "Test Songs by Unrepresented Artists"
+  ),
+  Count = c(
+    n_distinct(train$artist),
+    n_distinct(test$artist),
+    length(artist.overlap),
+    sum(test$artist %in% unique(train$artist)),
+    sum(!test$artist %in% unique(train$artist))
+  )
+)
+
+knitr::kable(artist.summary)
+```
+
+### 25.3 Artist-Grouped Cross-Validation Folds
+
+```{r artist-folds}
+set.seed(325)
+
+artist.sizes <- train |>
+  count(artist, name = "Songs") |>
+  mutate(RandomOrder = runif(n())) |>
+  arrange(desc(Songs), RandomOrder)
+
+fold.sizes <- rep(0, 5)
+artist.sizes$Fold <- NA_integer_
+
+for (i in seq_len(nrow(artist.sizes))) {
+  available <- which(
+    fold.sizes == min(fold.sizes)
+  )
+
+  selected <- sample(
+    available,
+    size = 1
+  )
+
+  if (length(available) == 1) {
+    selected <- available
+  }
+
+  artist.sizes$Fold[i] <- selected
+
+  fold.sizes[selected] <-
+    fold.sizes[selected] + artist.sizes$Songs[i]
+}
+
+artist.folds <- artist.sizes$Fold[
+  match(train$artist, artist.sizes$artist)
+]
+
+stopifnot(!anyNA(artist.folds))
+
+table(
+  Fold = artist.folds,
+  Preference = train.model$target
+)
+
+tapply(
+  artist.folds,
+  train$artist,
+  function(x) length(unique(x))
+) |>
+  max()
+```
+
+### 25.4 Artist-Grouped Model Evaluation
+
+```{r artist-grouped-models}
+artist.cv.prob <- matrix(
+  NA_real_,
+  nrow = nrow(train.model),
+  ncol = 3,
+  dimnames = list(
+    NULL,
+    c(
+      "Logistic",
+      "Combined Logistic",
+      "RandomForest"
+    )
+  )
+)
+
+set.seed(325)
+
+for (k in sort(unique(artist.folds))) {
+  analysis.data <- train.model[
+    artist.folds != k,
+    ,
+    drop = FALSE
+  ]
+
+  assessment.data <- train.model[
+    artist.folds == k,
+    ,
+    drop = FALSE
+  ]
+
+  model.logistic <- glm(
+    formula(fit.logistic),
+    data = analysis.data,
+    family = binomial
+  )
+
+  model.combined <- glm(
+    formula(fit.combined),
+    data = analysis.data,
+    family = binomial
+  )
+
+  model.rf <- randomForest(
+    target ~ .,
+    data = analysis.data,
+    mtry = best.mtry,
+    ntree = 500
+  )
+
+  artist.cv.prob[
+    artist.folds == k,
+    "Logistic"
+  ] <- predict(
+    model.logistic,
+    newdata = assessment.data,
+    type = "response"
+  )
+
+  artist.cv.prob[
+    artist.folds == k,
+    "Combined Logistic"
+  ] <- predict(
+    model.combined,
+    newdata = assessment.data,
+    type = "response"
+  )
+
+  artist.cv.prob[
+    artist.folds == k,
+    "RandomForest"
+  ] <- predict(
+    model.rf,
+    newdata = assessment.data,
+    type = "prob"
+  )[, "Liked"]
+}
+
+stopifnot(!anyNA(artist.cv.prob))
+```
+
+### 25.5 Comparison of Validation Strategies
+
+```{r artist-cv-results}
+artist.metrics <- t(
+  sapply(
+    colnames(artist.cv.prob),
+    function(m) {
+      classification.metrics(
+        artist.cv.prob[, m],
+        train.model$target
+      )
+    }
+  )
+)
+
+artist.results <- data.frame(
+  Model = rownames(artist.metrics),
+  ArtistGroupedAccuracy = artist.metrics[, "Accuracy"],
+  ArtistGroupedAUC = artist.metrics[, "AUC"],
+  row.names = NULL
+) |>
+  left_join(
+    cv.results.all,
+    by = "Model"
+  ) |>
+  rename(SongGroupedAccuracy = CVAccuracy) |>
+  mutate(
+    AccuracyDifference =
+      ArtistGroupedAccuracy - SongGroupedAccuracy
+  )
+
+knitr::kable(artist.results, digits = 4)
+```
+
+```{r artist-cv-plot}
+artist.results |>
+  select(
+    Model,
+    SongGroupedAccuracy,
+    ArtistGroupedAccuracy
+  ) |>
+  pivot_longer(
+    cols = -Model,
+    names_to = "Validation",
+    values_to = "Accuracy"
+  ) |>
+  mutate(
+    Validation = recode(
+      Validation,
+      SongGroupedAccuracy = "Song-Grouped CV",
+      ArtistGroupedAccuracy = "Artist-Grouped CV"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = Model,
+      y = Accuracy,
+      fill = Validation
+    )
+  ) +
+  geom_col(
+    position = "dodge",
+    width = 0.7
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Song-Grouped CV" = "#1DB954",
+      "Artist-Grouped CV" = "gray60"
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Generalization to Unrepresented Artists",
+    x = NULL,
+    y = "Cross-Validation Accuracy",
+    fill = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 25.6 Performance by Artist Familiarity
+
+```{r artist-test-subgroups}
+artist.test.data <- data.frame(
+  Artist = test$artist,
+  Actual = y.test,
+  Probability = probabilities.all[, "RandomForest"],
+  ArtistGroup = ifelse(
+    test$artist %in% unique(train$artist),
+    "Represented in Training",
+    "Not Represented in Training"
+  )
+) |>
+  mutate(
+    Predicted = as.integer(Probability >= 0.5),
+    Correct = Predicted == Actual
+  )
+
+artist.test.results <- artist.test.data |>
+  group_by(ArtistGroup) |>
+  summarise(
+    Songs = n(),
+    LikedProportion = mean(Actual),
+    Accuracy = mean(Correct),
+    Brier = mean((Probability - Actual)^2),
+    AUC = if (n_distinct(Actual) == 2) {
+      as.numeric(
+        auc(
+          roc(
+            Actual,
+            Probability,
+            levels = c(0, 1),
+            direction = "<",
+            quiet = TRUE
+          )
+        )
+      )
+    } else {
+      NA_real_
+    },
+    .groups = "drop"
+  )
+
+knitr::kable(artist.test.results, digits = 4)
+```
+
+Random forest demonstrated strong robustness to artist-grouped validation. Its cross-validation accuracy remained essentially unchanged when all songs by the same artist were assigned to the same fold, achieving 76.49% accuracy compared with 76.43% under the original song-grouped validation procedure.
+
+The test-set subgroup analysis further supports this finding. Random forest achieved 78.24% accuracy for songs by artists not represented in training, compared with 75.00% for songs by represented artists. The unrepresented-artist subgroup also exhibited slightly higher ROC-AUC and lower Brier score.
+
+These findings suggest that the classifier learns generalizable relationships between audio characteristics and listener preferences rather than relying substantially on artist-specific patterns. However, artists absent from the training dataset are not necessarily unfamiliar to the listener, and the results remain specific to the observed dataset.
+
+## 26. Neural Network Classification
+
+### 26.1 Motivation
+
+The preceding analysis demonstrates that incorporating nonlinear
+relationships and interactions substantially improves classification
+performance. Random forests capture these relationships through
+recursive partitioning and ensemble averaging.
+
+As an alternative flexible modeling approach, we investigate a
+feedforward neural network. Unlike logistic regression, a neural
+network can learn nonlinear transformations and interactions
+without requiring them to be explicitly specified.
+
+Given the relatively small sample size, we restrict the network
+to a single hidden layer and investigate weight regularization
+to reduce the potential for overfitting.
+
+### 26.2 Model Specification
+
+The neural network consists of an input layer, one hidden layer,
+and a binary classification output layer.
+
+For hidden unit $h$,
+
+$$
+z_h = \sigma\left(
+b_h+\sum_{j=1}^{p}w_{hj}x_j
+\right),
+$$
+
+where $\sigma(\cdot)$ is the sigmoid activation function.
+
+The predicted probability of liking a song is
+
+$$
+\hat{p}(x)=
+\sigma\left(
+b_0+\sum_{h=1}^{H}v_hz_h
+\right),
+$$
+
+where $H$ represents the number of hidden units.
+
+We use cross-validation to select the number of hidden units and
+the weight decay parameter, which penalizes large network weights.
+
+```{r neural-network-package}
+library(nnet)
+```
+
+### 26.3 Predictor Standardization
+
+```{r neural-network-scaling}
+standardize.predictors <- function(
+    analysis.x,
+    assessment.x
+) {
+  centers <- colMeans(analysis.x)
+
+  scales <- apply(
+    analysis.x,
+    2,
+    sd
+  )
+
+  scales[
+    !is.finite(scales) | scales == 0
+  ] <- 1
+
+  list(
+    Analysis = scale(
+      analysis.x,
+      center = centers,
+      scale = scales
+    ),
+    Assessment = scale(
+      assessment.x,
+      center = centers,
+      scale = scales
+    ),
+    Center = centers,
+    Scale = scales
+  )
+}
+```
+
+### 26.4 Hyperparameter Selection
+
+```{r neural-network-cv}
+nn.grid <- expand.grid(
+  Size = c(3, 5, 10, 15),
+  Decay = c(0.001, 0.01, 0.1)
+)
+
+fit.mlp <- function(
+    x,
+    y,
+    size,
+    decay,
+    starts = 3
+) {
+  models <- lapply(seq_len(starts), function(s) {
+    nnet(
+      x = x,
+      y = y,
+      size = size,
+      decay = decay,
+      entropy = TRUE,
+      maxit = 500,
+      trace = FALSE,
+      MaxNWts = 5000
+    )
+  })
+
+  converged <- which(
+    vapply(
+      models,
+      function(m) m$convergence == 0,
+      logical(1)
+    )
+  )
+
+  eligible <- if (length(converged) > 0) {
+    converged
+  } else {
+    seq_along(models)
+  }
+
+  values <- vapply(
+    models,
+    function(m) m$value,
+    numeric(1)
+  )
+
+  models[[eligible[which.min(values[eligible])]]]
+}
+
+nn.cv.prob <- matrix(
+  NA_real_,
+  nrow = nrow(x.train),
+  ncol = nrow(nn.grid)
+)
+
+nn.convergence <- matrix(
+  NA_integer_,
+  nrow = 5,
+  ncol = nrow(nn.grid)
+)
+
+set.seed(325)
+
+for (j in seq_len(nrow(nn.grid))) {
+  for (k in 1:5) {
+    analysis.idx <- which(folds != k)
+    assessment.idx <- which(folds == k)
+
+    scaled.data <- standardize.predictors(
+      x.train[analysis.idx, , drop = FALSE],
+      x.train[assessment.idx, , drop = FALSE]
+    )
+
+    fit <- fit.mlp(
+      x = scaled.data$Analysis,
+      y = y.train[analysis.idx],
+      size = nn.grid$Size[j],
+      decay = nn.grid$Decay[j]
+    )
+
+    nn.convergence[k, j] <- fit$convergence
+
+    nn.cv.prob[assessment.idx, j] <- as.numeric(
+      predict(
+        fit,
+        newdata = scaled.data$Assessment,
+        type = "raw"
+      )
+    )
+  }
+}
+
+nn.grid$CVAccuracy <- colMeans(
+  (nn.cv.prob >= 0.5) == y.train
+)
+
+nn.grid$CVBrier <- colMeans(
+  (nn.cv.prob - y.train)^2
+)
+
+nn.grid$CVLogLoss <- apply(
+  nn.cv.prob,
+  2,
+  function(p) {
+    unname(
+      probability.metrics(p, y.train)["LogLoss"]
+    )
+  }
+)
+
+nn.grid$ConvergedFolds <- colSums(
+  nn.convergence == 0
+)
+
+nn.grid |>
+  arrange(desc(CVAccuracy)) |>
+  knitr::kable(digits = 4)
+```
+
+```{r neural-network-tuning-plot}
+nn.grid |>
+  mutate(
+    Decay = factor(Decay)
+  ) |>
+  ggplot(
+    aes(
+      x = Size,
+      y = CVAccuracy,
+      color = Decay,
+      group = Decay
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_x_continuous(
+    breaks = c(3, 5, 10, 15)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Neural Network Hyperparameter Selection",
+    x = "Number of Hidden Units",
+    y = "Cross-Validation Accuracy",
+    color = "Weight Decay"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 26.5 Final Neural Network
+
+```{r final-neural-network}
+nn.selection <- nn.grid |>
+  mutate(Index = row_number()) |>
+  filter(ConvergedFolds == 5) |>
+  arrange(
+    desc(CVAccuracy),
+    Size,
+    desc(Decay)
+  )
+
+if (nrow(nn.selection) == 0) {
+  stop("No neural network configuration converged in all folds")
+}
+
+best.nn <- nn.selection |>
+  slice_head(n = 1)
+
+knitr::kable(best.nn, digits = 4)
+
+nn.cv <- best.nn$CVAccuracy
+
+nn.oof <- nn.cv.prob[, best.nn$Index]
+
+nn.scaled <- standardize.predictors(
+  x.train,
+  x.test
+)
+
+set.seed(325)
+
+fit.nn <- fit.mlp(
+  x = nn.scaled$Analysis,
+  y = y.train,
+  size = best.nn$Size,
+  decay = best.nn$Decay
+)
+
+nn.test.prob <- as.numeric(
+  predict(
+    fit.nn,
+    newdata = nn.scaled$Assessment,
+    type = "raw"
+  )
+)
+
+fit.nn$convergence
+```
+
+### 26.6 Neural Network Performance
+
+```{r neural-network-results}
+nn.classification <- classification.metrics(
+  nn.test.prob,
+  test.model$target
+)
+
+nn.probability <- probability.metrics(
+  nn.test.prob,
+  y.test
+)
+
+nn.results <- data.frame(
+  Model = "Neural Network",
+  CVAccuracy = nn.cv,
+  TestAccuracy = unname(
+    nn.classification["Accuracy"]
+  ),
+  AUC = unname(
+    nn.classification["AUC"]
+  ),
+  Brier = unname(
+    nn.probability["Brier"]
+  ),
+  LogLoss = unname(
+    nn.probability["LogLoss"]
+  )
+)
+
+knitr::kable(nn.results, digits = 4)
+```
+
+```{r neural-network-recommendations}
+nn.recommendations <- candidate.songs |>
+  mutate(
+    Probability = nn.test.prob[RowID]
+  ) |>
+  arrange(desc(Probability), SongID) |>
+  mutate(Rank = row_number())
+
+nn.precision <- data.frame(
+  K = k.values,
+  Precision = sapply(
+    k.values,
+    function(k) {
+      mean(head(nn.recommendations$Actual, k))
+    }
+  )
+) |>
+  mutate(
+    Lift = Precision / random.precision
+  )
+
+knitr::kable(nn.precision, digits = 4)
+```
+
+```{r neural-network-comparison}
+nn.comparison <- bind_rows(
+  final.results |>
+    filter(
+      Model %in% c(
+        "Logistic",
+        "Combined Logistic",
+        "Expanded Regularized Logistic",
+        "RandomForest"
+      )
+    ) |>
+    select(
+      Model,
+      CVAccuracy,
+      TestAccuracy,
+      AUC,
+      Brier,
+      LogLoss
+    ),
+  nn.results
+) |>
+  arrange(desc(CVAccuracy))
+
+knitr::kable(nn.comparison, digits = 4)
+```
+
+The selected neural network consisted of five hidden units and a weight decay parameter of 0.1. Although the network achieved a higher test accuracy than ordinary logistic regression, its cross-validation accuracy of 68.24% and test accuracy of 67.00% remained substantially below the performance of random forest and the expanded logistic regression models.
+
+Increasing the number of hidden units generally reduced validation performance, suggesting that larger architectures may introduce excessive model flexibility relative to the available sample size. Furthermore, the neural network exhibited weaker probabilistic performance, with a Brier score of 0.2337 and log loss of 0.7073.
+
+These findings demonstrate that additional model complexity does not necessarily improve predictive performance. For the relatively small tabular dataset considered in this study, random forest provided a more effective balance between nonlinear flexibility and generalization than the evaluated neural network architectures.
+
+## 27. Model Performance Uncertainty
+
+### 27.1 Motivation
+
+The reported classification and probability metrics are estimates
+based on a finite test dataset. Consequently, differences in model
+performance may partly reflect sampling variability.
+
+We use bootstrap resampling to quantify uncertainty in predictive
+performance and investigate whether the observed differences between
+competing classifiers are substantial relative to this uncertainty.
+
+Because the dataset contains repeated recordings of some songs,
+bootstrap samples are constructed by resampling artist-title groups
+rather than individual observations.
+
+```{r bootstrap-predictions}
+probabilities.extended <- cbind(
+  probabilities.all,
+  "Neural Network" = nn.test.prob
+)
+
+bootstrap.models <- c(
+  "Logistic",
+  "Combined Logistic",
+  "Expanded Regularized Logistic",
+  "RandomForest",
+  "Neural Network"
+)
+
+bootstrap.groups <- split(
+  seq_len(nrow(test)),
+  test$song_id
+)
+```
+
+### 27.2 Grouped Bootstrap Procedure
+
+```{r grouped-bootstrap}
+set.seed(325)
+
+B <- 2000
+
+bootstrap.metrics <- c(
+  "Accuracy",
+  "AUC",
+  "Brier",
+  "LogLoss"
+)
+
+bootstrap.array <- array(
+  NA_real_,
+  dim = c(
+    B,
+    length(bootstrap.models),
+    length(bootstrap.metrics)
+  ),
+  dimnames = list(
+    NULL,
+    bootstrap.models,
+    bootstrap.metrics
+  )
+)
+
+for (b in seq_len(B)) {
+  sampled.groups <- sample(
+    names(bootstrap.groups),
+    size = length(bootstrap.groups),
+    replace = TRUE
+  )
+
+  idx <- unlist(
+    bootstrap.groups[sampled.groups],
+    use.names = FALSE
+  )
+
+  actual <- y.test[idx]
+
+  for (m in bootstrap.models) {
+    prob <- probabilities.extended[idx, m]
+
+    bootstrap.array[b, m, "Accuracy"] <-
+      mean((prob >= 0.5) == actual)
+
+    if (length(unique(actual)) == 2) {
+      bootstrap.array[b, m, "AUC"] <-
+        as.numeric(
+          auc(
+            roc(
+              actual,
+              prob,
+              levels = c(0, 1),
+              direction = "<",
+              quiet = TRUE
+            )
+          )
+        )
+    }
+
+    scores <- probability.metrics(
+      prob,
+      actual
+    )
+
+    bootstrap.array[b, m, "Brier"] <-
+      scores["Brier"]
+
+    bootstrap.array[b, m, "LogLoss"] <-
+      scores["LogLoss"]
+  }
+}
+```
+
+### 27.3 Bootstrap Confidence Intervals
+
+```{r bootstrap-confidence-intervals}
+point.metrics <- function(prob, actual) {
+  c(
+    Accuracy = mean((prob >= 0.5) == actual),
+    AUC = as.numeric(
+      auc(
+        roc(
+          actual,
+          prob,
+          levels = c(0, 1),
+          direction = "<",
+          quiet = TRUE
+        )
+      )
+    ),
+    probability.metrics(prob, actual)
+  )
+}
+
+bootstrap.results <- bind_rows(
+  lapply(bootstrap.models, function(m) {
+    estimates <- point.metrics(
+      probabilities.extended[, m],
+      y.test
+    )
+
+    bind_rows(
+      lapply(bootstrap.metrics, function(metric) {
+        interval <- quantile(
+          bootstrap.array[, m, metric],
+          c(0.025, 0.975),
+          na.rm = TRUE
+        )
+
+        data.frame(
+          Model = m,
+          Metric = metric,
+          Estimate = unname(estimates[metric]),
+          Lower = unname(interval[1]),
+          Upper = unname(interval[2])
+        )
+      })
+    )
+  })
+)
+
+knitr::kable(bootstrap.results, digits = 4)
+```
+
+```{r bootstrap-interval-plot, fig.width=9, fig.height=6}
+ggplot(
+  bootstrap.results,
+  aes(
+    x = Model,
+    y = Estimate,
+    color = Model
+  )
+) +
+  geom_errorbar(
+    aes(
+      ymin = Lower,
+      ymax = Upper
+    ),
+    width = 0.2,
+    linewidth = 0.8
+  ) +
+  geom_point(size = 3) +
+  facet_wrap(
+    ~ Metric,
+    scales = "free_y",
+    ncol = 2
+  ) +
+  coord_flip() +
+  labs(
+    title = "Predictive Performance with 95% Bootstrap Intervals",
+    x = NULL,
+    y = "Estimated Performance"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+### 27.4 Paired Model Comparisons
+
+```{r paired-bootstrap-comparison}
+comparison.models <- setdiff(
+  bootstrap.models,
+  "RandomForest"
+)
+
+rf.point <- point.metrics(
+  probabilities.extended[, "RandomForest"],
+  y.test
+)
+
+paired.results <- bind_rows(
+  lapply(comparison.models, function(m) {
+    other.point <- point.metrics(
+      probabilities.extended[, m],
+      y.test
+    )
+
+    bind_rows(
+      lapply(bootstrap.metrics, function(metric) {
+        difference <-
+          bootstrap.array[, "RandomForest", metric] -
+          bootstrap.array[, m, metric]
+
+        point.difference <-
+          rf.point[metric] - other.point[metric]
+
+        if (metric %in% c("Brier", "LogLoss")) {
+          difference <- -difference
+          point.difference <- -point.difference
+        }
+
+        interval <- quantile(
+          difference,
+          c(0.025, 0.975),
+          na.rm = TRUE
+        )
+
+        data.frame(
+          Comparison = paste("RF vs.", m),
+          Metric = metric,
+          Improvement = unname(point.difference),
+          Lower = unname(interval[1]),
+          Upper = unname(interval[2])
+        )
+      })
+    )
+  })
+)
+
+knitr::kable(paired.results, digits = 4)
+```
+
+```{r paired-bootstrap-plot, fig.width=9, fig.height=6}
+ggplot(
+  paired.results,
+  aes(
+    x = Comparison,
+    y = Improvement
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_errorbar(
+    aes(
+      ymin = Lower,
+      ymax = Upper
+    ),
+    width = 0.15,
+    color = "#1DB954"
+  ) +
+  geom_point(
+    color = "#1DB954",
+    size = 3
+  ) +
+  facet_wrap(
+    ~ Metric,
+    scales = "free_y",
+    ncol = 2
+  ) +
+  coord_flip() +
+  labs(
+    title = "Paired Differences in Predictive Performance",
+    subtitle = "Positive values favor random forest",
+    x = NULL,
+    y = "Performance Improvement"
+  ) +
+  theme_minimal()
+```
+
+Grouped bootstrap analysis provides evidence that random forest outperforms ordinary logistic regression and the neural network across the evaluated predictive metrics. However, its classification accuracy advantage over the combined logistic regression model is less conclusive. The estimated accuracy improvement of 3.25 percentage points has a paired 95% bootstrap confidence interval of -0.75 to 7.27 percentage points.
+
+In contrast, random forest demonstrates more convincing improvements over combined logistic regression in ROC-AUC, Brier score, and log loss, with all corresponding paired confidence intervals excluding zero. These findings are particularly relevant because the primary application requires ranking candidate songs and estimating preference probabilities rather than exclusively assigning binary classifications.
+
+Consequently, random forest remains the preferred classifier for the recommendation objective, while combined logistic regression provides a competitive and more directly interpretable alternative. The bootstrap intervals quantify uncertainty associated with the finite test sample conditional on the fitted models and do not incorporate the full uncertainty of model training and selection.
+
+## 28. Probability Recalibration
+
+### 28.1 Motivation
+
+Although random forest achieved the strongest probabilistic
+predictive performance, the calibration analysis revealed a
+tendency toward underconfidence. Predicted probabilities were
+generally less extreme than the corresponding observed frequencies.
+
+Because predicted probabilities are used to guide recommendation
+decisions, we investigate whether post-hoc probability calibration
+can improve the reliability of the random forest's predictions.
+
+To avoid directly fitting the calibration model to test outcomes,
+we estimate the calibration relationship using out-of-fold
+predictions from the training dataset.
+
+### 28.2 Out-of-Fold Probability Estimates
+
+```{r rf-out-of-fold}
+rf.oof <- rep(
+  NA_real_,
+  nrow(train.model)
+)
+
+set.seed(325)
+
+for (k in 1:5) {
+  fit <- randomForest(
+    target ~ .,
+    data = train.model[
+      folds != k,
+      ,
+      drop = FALSE
+    ],
+    mtry = best.mtry,
+    ntree = 500
+  )
+
+  rf.oof[folds == k] <- predict(
+    fit,
+    newdata = train.model[
+      folds == k,
+      ,
+      drop = FALSE
+    ],
+    type = "prob"
+  )[, "Liked"]
+}
+
+stopifnot(!anyNA(rf.oof))
+
+probability.metrics(
+  rf.oof,
+  y.train
+)
+```
+
+### 28.3 Logistic Recalibration
+
+```{r rf-calibration-model}
+clip.probability <- function(p, epsilon = 1e-6) {
+  pmin(
+    pmax(p, epsilon),
+    1 - epsilon
+  )
+}
+
+calibration.train <- data.frame(
+  Actual = y.train,
+  LogitProbability = qlogis(
+    clip.probability(rf.oof)
+  )
+)
+
+fit.calibration <- glm(
+  Actual ~ LogitProbability,
+  data = calibration.train,
+  family = binomial
+)
+
+summary(fit.calibration)
+
+knitr::kable(
+  as.data.frame(
+    coef(summary(fit.calibration))
+  ),
+  digits = 4
+)
+```
+
+### 28.4 Recalibrated Test Predictions
+
+```{r rf-recalibrated-probabilities}
+rf.original.prob <- probabilities.all[
+  ,
+  "RandomForest"
+]
+
+rf.calibrated.prob <- as.numeric(
+  predict(
+    fit.calibration,
+    newdata = data.frame(
+      LogitProbability = qlogis(
+        clip.probability(rf.original.prob)
+      )
+    ),
+    type = "response"
+  )
+)
+
+head(
+  data.frame(
+    Original = rf.original.prob,
+    Calibrated = rf.calibrated.prob
+  ),
+  10
+)
+```
+
+### 28.5 Recalibration Performance
+
+```{r rf-calibration-comparison}
+calibration.comparison <- bind_rows(
+  data.frame(
+    Model = "Original Random Forest",
+    t(
+      point.metrics(
+        rf.original.prob,
+        y.test
+      )
+    )
+  ),
+  data.frame(
+    Model = "Calibrated Random Forest",
+    t(
+      point.metrics(
+        rf.calibrated.prob,
+        y.test
+      )
+    )
+  )
+)
+
+knitr::kable(
+  calibration.comparison,
+  digits = 4
+)
+```
+
+```{r calibration-transformation}
+ggplot(
+  data.frame(
+    Original = rf.original.prob,
+    Calibrated = rf.calibrated.prob
+  ),
+  aes(
+    x = Original,
+    y = Calibrated
+  )
+) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_point(
+    color = "#1DB954",
+    alpha = 0.5
+  ) +
+  scale_x_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  coord_equal() +
+  labs(
+    title = "Random Forest Probability Recalibration",
+    x = "Original Predicted Probability",
+    y = "Recalibrated Probability"
+  ) +
+  theme_minimal()
+```
+
+```{r updated-calibration-plot}
+rf.calibration.data <- data.frame(
+  Original = rf.original.prob,
+  Calibrated = rf.calibrated.prob,
+  Actual = y.test
+) |>
+  pivot_longer(
+    cols = c(Original, Calibrated),
+    names_to = "Model",
+    values_to = "Probability"
+  ) |>
+  mutate(
+    Bin = cut(
+      Probability,
+      breaks = seq(0, 1, 0.1),
+      include.lowest = TRUE
+    )
+  ) |>
+  group_by(Model, Bin) |>
+  summarise(
+    MeanProbability = mean(Probability),
+    ObservedFrequency = mean(Actual),
+    Count = n(),
+    .groups = "drop"
+  )
+
+ggplot(
+  rf.calibration.data,
+  aes(
+    x = MeanProbability,
+    y = ObservedFrequency,
+    color = Model
+  )
+) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(aes(size = Count)) +
+  scale_color_manual(
+    values = c(
+      "Original" = "gray50",
+      "Calibrated" = "#1DB954"
+    )
+  ) +
+  scale_x_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  coord_equal() +
+  labs(
+    title = "Calibration Before and After Recalibration",
+    x = "Mean Predicted Probability",
+    y = "Observed Proportion Liked",
+    color = NULL,
+    size = "Songs"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r rf-updated-calibration-plot}
+rf.calibration.data <- data.frame(
+  Original = rf.original.prob,
+  Calibrated = rf.calibrated.prob,
+  Actual = y.test
+) |>
+  pivot_longer(
+    cols = c(Original, Calibrated),
+    names_to = "Model",
+    values_to = "Probability"
+  ) |>
+  mutate(
+    Bin = cut(
+      Probability,
+      breaks = seq(0, 1, 0.1),
+      include.lowest = TRUE
+    )
+  ) |>
+  group_by(Model, Bin) |>
+  summarise(
+    MeanProbability = mean(Probability),
+    ObservedFrequency = mean(Actual),
+    Count = n(),
+    .groups = "drop"
+  )
+
+ggplot(
+  rf.calibration.data,
+  aes(
+    x = MeanProbability,
+    y = ObservedFrequency,
+    color = Model
+  )
+) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(aes(size = Count)) +
+  scale_color_manual(
+    values = c(
+      "Original" = "gray50",
+      "Calibrated" = "#1DB954"
+    )
+  ) +
+  scale_x_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  coord_equal() +
+  labs(
+    title = "Calibration Before and After Recalibration",
+    x = "Mean Predicted Probability",
+    y = "Observed Proportion Liked",
+    color = NULL,
+    size = "Songs"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 28.6 Calibration Diagnostics
+
+```{r calibration-diagnostics}
+calibration.diagnostics <- function(prob, actual) {
+  diagnostic.data <- data.frame(
+    Actual = actual,
+    Score = qlogis(clip.probability(prob))
+  )
+
+  intercept.model <- glm(
+    Actual ~ 1 + offset(Score),
+    data = diagnostic.data,
+    family = binomial
+  )
+
+  slope.model <- glm(
+    Actual ~ Score,
+    data = diagnostic.data,
+    family = binomial
+  )
+
+  c(
+    CalibrationIntercept = unname(
+      coef(intercept.model)[1]
+    ),
+    CalibrationSlope = unname(
+      coef(slope.model)["Score"]
+    )
+  )
+}
+
+calibration.diagnostic.results <- bind_rows(
+  data.frame(
+    Model = "Original Random Forest",
+    t(
+      calibration.diagnostics(
+        rf.original.prob,
+        y.test
+      )
+    )
+  ),
+  data.frame(
+    Model = "Calibrated Random Forest",
+    t(
+      calibration.diagnostics(
+        rf.calibrated.prob,
+        y.test
+      )
+    )
+  ),
+  data.frame(
+    Model = "Combined Logistic",
+    t(
+      calibration.diagnostics(
+        probabilities.all[, "Combined Logistic"],
+        y.test
+      )
+    )
+  ),
+  data.frame(
+    Model = "Neural Network",
+    t(
+      calibration.diagnostics(
+        nn.test.prob,
+        y.test
+      )
+    )
+  )
+)
+
+knitr::kable(
+  calibration.diagnostic.results,
+  digits = 4
+)
+```
+
+### 28.7 Recalibration and Recommendation Decisions
+
+```{r calibrated-recommendation-thresholds}
+rf.threshold.data <- bind_rows(
+  lapply(
+    c("Original", "Calibrated"),
+    function(m) {
+      prob <- if (m == "Original") {
+        rf.original.prob
+      } else {
+        rf.calibrated.prob
+      }
+
+      bind_rows(
+        lapply(thresholds, function(t) {
+          idx <- which(prob >= t)
+
+          data.frame(
+            Model = m,
+            Threshold = t,
+            Recommended = length(idx),
+            Coverage = length(idx) / length(y.test),
+            Precision = if (length(idx) > 0) {
+              mean(y.test[idx])
+            } else {
+              NA_real_
+            }
+          )
+        })
+      )
+    }
+  )
+)
+
+knitr::kable(
+  rf.threshold.data,
+  digits = 4
+)
+```
+
+```{r calibrated-threshold-plot}
+rf.threshold.data |>
+  select(
+    Model,
+    Threshold,
+    Coverage,
+    Precision
+  ) |>
+  pivot_longer(
+    cols = c(Coverage, Precision),
+    names_to = "Metric",
+    values_to = "Value"
+  ) |>
+  ggplot(
+    aes(
+      x = Threshold,
+      y = Value,
+      color = Model
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  facet_wrap(~ Metric) +
+  scale_color_manual(
+    values = c(
+      "Original" = "gray50",
+      "Calibrated" = "#1DB954"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent()
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Effect of Recalibration on Recommendation Decisions",
+    x = "Minimum Probability of Liking",
+    y = "Proportion",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Logistic probability recalibration substantially improved the reliability of random forest's predicted probabilities. The calibration model estimated a slope of 1.5587, consistent with the underconfidence identified in the original calibration analysis.
+
+After recalibration, the test-set calibration slope improved from 1.5808 to 1.0141, approaching the ideal value of one. The Brier score decreased from 0.1635 to 0.1566, while log loss decreased from 0.5005 to 0.4792. Classification accuracy also increased from 76.75% to 77.75%.
+
+Because the recalibration transformation is monotonic, the ranking of candidate songs remained unchanged, preserving ROC-AUC and Precision@K. The practical benefit of recalibration is therefore not improved ranking but more reliable probability-based recommendation decisions. For example, a 90% predicted probability threshold identified 51 songs after recalibration, of which 46 were actually liked, producing an observed recommendation precision of 90.2%.
+
+These findings support the use of recalibrated probability estimates in the proposed recommendation system, although further independent validation would be necessary to establish their reliability in deployment.
+
+## 29. Additional Model Diagnostics
+
+### 29.1 Multicollinearity Analysis
+
+The exploratory analysis identified substantial correlations
+among several audio characteristics. We calculate generalized
+variance inflation factors to assess the extent to which
+multicollinearity may affect the stability and precision of
+logistic regression coefficient estimates.
+
+```{r multicollinearity}
+vif.results <- car::vif(fit.logistic)
+
+knitr::kable(
+  as.data.frame(vif.results),
+  digits = 3
+)
+```
+
+```{r vif-plot}
+vif.data <- as.data.frame(vif.results)
+
+vif.data$Feature <- rownames(vif.data)
+
+vif.data$AdjustedGVIF <- vif.results[
+  ,
+  "GVIF^(1/(2*Df))"
+]
+
+ggplot(
+  vif.data,
+  aes(
+    x = reorder(Feature, AdjustedGVIF),
+    y = AdjustedGVIF
+  )
+) +
+  geom_col(
+    fill = "#1DB954",
+    width = 0.7
+  ) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  coord_flip() +
+  labs(
+    title = "Multicollinearity in Logistic Regression",
+    x = NULL,
+    y = "Adjusted GVIF"
+  ) +
+  theme_minimal()
+```
+
+### 29.2 Random Forest Ensemble Stability
+
+Random forests aggregate predictions from multiple decision trees.
+We examine out-of-bag classification error as the number of trees
+increases to assess whether the predictive performance of the
+ensemble stabilizes.
+
+```{r rf-oob-error}
+oob.data <- as.data.frame(
+  fit.rf$err.rate
+)
+
+oob.data$Trees <- seq_len(
+  nrow(oob.data)
+)
+
+oob.data |>
+  select(Trees, OOB, Disliked, Liked) |>
+  pivot_longer(
+    cols = -Trees,
+    names_to = "ErrorType",
+    values_to = "Error"
+  ) |>
+  ggplot(
+    aes(
+      x = Trees,
+      y = Error,
+      color = ErrorType
+    )
+  ) +
+  geom_line(linewidth = 0.8) +
+  scale_color_manual(
+    values = c(
+      "OOB" = "#1DB954",
+      "Disliked" = "gray50",
+      "Liked" = "#5790CE"
+    )
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Random Forest Error by Number of Trees",
+    x = "Number of Trees",
+    y = "Out-of-Bag Classification Error",
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r rf-oob-summary}
+tree.counts <- c(
+  50, 100, 200, 300, 400, 500
+)
+
+oob.summary <- data.frame(
+  Trees = tree.counts,
+  OOBError = fit.rf$err.rate[
+    tree.counts,
+    "OOB"
+  ]
+) |>
+  mutate(
+    OOBAccuracy = 1 - OOBError
+  )
+
+knitr::kable(
+  oob.summary,
+  digits = 4
+)
+```
+
+### 29.3 Assessment of Overfitting
+
+```{r overfitting-analysis}
+training.probabilities <- cbind(
+  Logistic = fitted(fit.logistic),
+
+  "Combined Logistic" = fitted(fit.combined),
+
+  "Expanded Regularized Logistic" = as.numeric(
+    predict(
+      fit.expanded.elastic,
+      newx = x.train.expanded,
+      s = "lambda.min",
+      type = "response"
+    )
+  ),
+
+  Tree = predict(
+    fit.pruned,
+    newdata = train.model,
+    type = "vector"
+  )[, "Liked"],
+
+  RandomForest = predict(
+    fit.rf,
+    newdata = train.model,
+    type = "prob"
+  )[, "Liked"],
+
+  "Neural Network" = as.numeric(
+    predict(
+      fit.nn,
+      newdata = nn.scaled$Analysis,
+      type = "raw"
+    )
+  )
+)
+
+training.accuracy <- colMeans(
+  (training.probabilities >= 0.5) == y.train
+)
+
+cv.extended <- bind_rows(
+  cv.results.all,
+  data.frame(
+    Model = "Neural Network",
+    CVAccuracy = nn.cv
+  )
+)
+
+test.accuracy <- colMeans(
+  (probabilities.extended >= 0.5) == y.test
+)
+
+overfitting.results <- data.frame(
+  Model = names(training.accuracy),
+  TrainingAccuracy = unname(training.accuracy)
+) |>
+  left_join(
+    cv.extended,
+    by = "Model"
+  ) |>
+  mutate(
+    TestAccuracy = unname(
+      test.accuracy[Model]
+    ),
+    TrainingCVGap =
+      TrainingAccuracy - CVAccuracy
+  )
+
+knitr::kable(
+  overfitting.results,
+  digits = 4
+)
+```
+
+```{r overfitting-plot}
+overfitting.results |>
+  select(
+    Model,
+    TrainingAccuracy,
+    CVAccuracy,
+    TestAccuracy
+  ) |>
+  pivot_longer(
+    cols = -Model,
+    names_to = "Evaluation",
+    values_to = "Accuracy"
+  ) |>
+  mutate(
+    Evaluation = factor(
+      Evaluation,
+      levels = c(
+        "TrainingAccuracy",
+        "CVAccuracy",
+        "TestAccuracy"
+      ),
+      labels = c(
+        "Training",
+        "Cross-Validation",
+        "Test"
+      )
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = Model,
+      y = Accuracy,
+      fill = Evaluation
+    )
+  ) +
+  geom_col(
+    position = "dodge",
+    width = 0.8
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "Training" = "gray80",
+      "Cross-Validation" = "gray45",
+      "Test" = "#1DB954"
+    )
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Training and Generalization Performance",
+    x = NULL,
+    y = "Classification Accuracy",
+    fill = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 29.4 Cross-Validation Stability
+
+```{r fold-level-performance}
+oof.probabilities <- cbind(
+  Logistic = logistic.prob,
+  "Quadratic Logistic" =
+    quadratic.cv.fit$probabilities,
+  "Interaction Logistic" =
+    interaction.cv.fit$probabilities,
+  "Combined Logistic" =
+    combined.cv.fit$probabilities,
+  RandomForest = rf.oof,
+  "Neural Network" = nn.oof
+)
+
+fold.performance <- bind_rows(
+  lapply(
+    colnames(oof.probabilities),
+    function(m) {
+      bind_rows(
+        lapply(1:5, function(k) {
+          idx <- which(folds == k)
+
+          prob <- oof.probabilities[idx, m]
+          actual <- y.train[idx]
+
+          scores <- probability.metrics(
+            prob,
+            actual
+          )
+
+          data.frame(
+            Model = m,
+            Fold = k,
+            Accuracy = mean(
+              (prob >= 0.5) == actual
+            ),
+            Brier = unname(scores["Brier"]),
+            LogLoss = unname(scores["LogLoss"])
+          )
+        })
+      )
+    }
+  )
+)
+
+fold.summary <- fold.performance |>
+  group_by(Model) |>
+  summarise(
+    MeanAccuracy = mean(Accuracy),
+    SDAccuracy = sd(Accuracy),
+    MinimumAccuracy = min(Accuracy),
+    MaximumAccuracy = max(Accuracy),
+    MeanBrier = mean(Brier),
+    MeanLogLoss = mean(LogLoss),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  fold.summary,
+  digits = 4
+)
+```
+
+```{r fold-stability-plot}
+ggplot(
+  fold.performance,
+  aes(
+    x = factor(Fold),
+    y = Accuracy,
+    color = Model,
+    group = Model
+  )
+) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Classification Accuracy Across Validation Folds",
+    x = "Cross-Validation Fold",
+    y = "Accuracy",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 29.5 Misclassification Analysis
+
+To investigate the limitations of the selected classifier, we
+examine incorrectly predicted songs and compare their audio
+characteristics with correctly classified observations.
+
+False positives are particularly relevant to the recommendation
+objective because they represent songs predicted to be liked
+that the listener actually dislikes.
+
+```{r misclassification-data}
+error.data <- test.model |>
+  mutate(
+    Song = test$song_title,
+    Artist = test$artist,
+    SongID = test$song_id,
+    Probability = rf.original.prob,
+    Predicted = factor(
+      ifelse(
+        Probability >= 0.5,
+        "Liked",
+        "Disliked"
+      ),
+      levels = c("Disliked", "Liked")
+    ),
+    Confidence = pmax(
+      Probability,
+      1 - Probability
+    ),
+    ErrorType = case_when(
+      target == "Liked" &
+        Predicted == "Liked" ~ "True Positive",
+
+      target == "Disliked" &
+        Predicted == "Disliked" ~ "True Negative",
+
+      target == "Disliked" &
+        Predicted == "Liked" ~ "False Positive",
+
+      target == "Liked" &
+        Predicted == "Disliked" ~ "False Negative"
+    )
+  )
+
+error.data |>
+  count(ErrorType) |>
+  knitr::kable()
+```
+
+### 29.6 High-Confidence Prediction Errors
+
+```{r confident-false-positives}
+error.data |>
+  filter(
+    ErrorType == "False Positive"
+  ) |>
+  arrange(desc(Probability)) |>
+  slice_head(n = 10) |>
+  select(
+    Song,
+    Artist,
+    Probability,
+    Confidence
+  ) |>
+  knitr::kable(digits = 3)
+```
+
+```{r confident-false-negatives}
+error.data |>
+  filter(
+    ErrorType == "False Negative"
+  ) |>
+  arrange(Probability) |>
+  slice_head(n = 10) |>
+  select(
+    Song,
+    Artist,
+    Probability,
+    Confidence
+  ) |>
+  knitr::kable(digits = 3)
+```
+
+### 29.7 Audio Characteristics of Prediction Errors
+
+```{r error-feature-summary}
+error.feature.summary <- error.data |>
+  group_by(ErrorType) |>
+  summarise(
+    Songs = n(),
+    Instrumentalness = median(instrumentalness),
+    Loudness = median(loudness),
+    Speechiness = median(speechiness),
+    Energy = median(energy),
+    Danceability = median(danceability),
+    Acousticness = median(acousticness),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  error.feature.summary,
+  digits = 4
+)
+```
+
+```{r error-feature-boxplots, fig.width=9, fig.height=8}
+error.data |>
+  select(
+    ErrorType,
+    all_of(important.features)
+  ) |>
+  pivot_longer(
+    cols = -ErrorType,
+    names_to = "Feature",
+    values_to = "Value"
+  ) |>
+  mutate(
+    Feature = factor(
+      Feature,
+      levels = important.features,
+      labels = unname(
+        feature.labels[important.features]
+      )
+    ),
+    ErrorType = factor(
+      ErrorType,
+      levels = c(
+        "True Negative",
+        "False Positive",
+        "False Negative",
+        "True Positive"
+      )
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = ErrorType,
+      y = Value,
+      fill = ErrorType
+    )
+  ) +
+  geom_boxplot(
+    outlier.alpha = 0.25
+  ) +
+  facet_wrap(
+    ~ Feature,
+    scales = "free_y",
+    ncol = 2
+  ) +
+  scale_fill_manual(
+    values = c(
+      "True Negative" = "gray60",
+      "False Positive" = "#D98E73",
+      "False Negative" = "#D98E73",
+      "True Positive" = "#1DB954"
+    )
+  ) +
+  labs(
+    title = "Audio Characteristics by Classification Outcome",
+    x = NULL,
+    y = "Feature Value"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(
+      angle = 30,
+      hjust = 1
+    )
+  )
+```
+
+```{r error-confidence-distribution}
+error.data |>
+  mutate(
+    Classification = ifelse(
+      target == Predicted,
+      "Correct",
+      "Incorrect"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = Confidence,
+      fill = Classification
+    )
+  ) +
+  geom_histogram(
+    bins = 15,
+    position = "identity",
+    alpha = 0.6
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Correct" = "#1DB954",
+      "Incorrect" = "gray60"
+    )
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    limits = c(0.5, 1)
+  ) +
+  labs(
+    title = "Predictive Confidence of Correct and Incorrect Classifications",
+    x = "Classification Confidence",
+    y = "Number of Songs",
+    fill = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+## 30. Final Comprehensive Model Comparison
+
+### 30.1 Extended Recommendation Evaluation
+
+```{r final-extended-recommendations}
+probabilities.final <- cbind(
+  probabilities.extended,
+  "Calibrated RandomForest" = rf.calibrated.prob
+)
+
+recommendation.lists.final <- bind_rows(
+  lapply(
+    colnames(probabilities.final),
+    function(m) {
+      candidate.songs |>
+        mutate(
+          Model = m,
+          Probability = probabilities.final[RowID, m]
+        ) |>
+        arrange(desc(Probability), SongID) |>
+        mutate(Rank = row_number())
+    }
+  )
+)
+
+precision.final <- bind_rows(
+  lapply(
+    colnames(probabilities.final),
+    function(m) {
+      ranked <- recommendation.lists.final |>
+        filter(Model == m) |>
+        arrange(Rank)
+
+      bind_rows(
+        lapply(k.values, function(k) {
+          data.frame(
+            Model = m,
+            K = k,
+            Precision = mean(
+              head(ranked$Actual, k)
+            )
+          )
+        })
+      )
+    }
+  )
+) |>
+  mutate(
+    Lift = Precision / random.precision
+  )
+```
+
+### 30.2 Comprehensive Performance Results
+
+```{r final-comprehensive-results}
+final.metrics <- bind_rows(
+  lapply(
+    colnames(probabilities.final),
+    function(m) {
+      scores <- point.metrics(
+        probabilities.final[, m],
+        y.test
+      )
+
+      data.frame(
+        Model = m,
+        TestAccuracy = unname(scores["Accuracy"]),
+        AUC = unname(scores["AUC"]),
+        Brier = unname(scores["Brier"]),
+        LogLoss = unname(scores["LogLoss"])
+      )
+    }
+  )
+)
+
+precision.final.wide <- precision.final |>
+  filter(K %in% c(10, 50, 100)) |>
+  select(Model, K, Precision) |>
+  pivot_wider(
+    names_from = K,
+    values_from = Precision,
+    names_prefix = "P"
+  )
+
+final.results.extended <- final.metrics |>
+  left_join(
+    cv.extended,
+    by = "Model"
+  ) |>
+  left_join(
+    precision.final.wide,
+    by = "Model"
+  ) |>
+  select(
+    Model,
+    CVAccuracy,
+    TestAccuracy,
+    AUC,
+    Brier,
+    LogLoss,
+    P10,
+    P50,
+    P100
+  ) |>
+  arrange(desc(CVAccuracy))
+
+knitr::kable(
+  final.results.extended,
+  digits = 4,
+  caption = "Final Classification, Probability, and Recommendation Performance"
+)
+```
+
+```{r simplified-final-results}
+selected.models <- c(
+  "Logistic",
+  "LASSO",
+  "Elastic Net",
+  "Combined Logistic",
+  "Expanded Regularized Logistic",
+  "Tree",
+  "RandomForest",
+  "Calibrated RandomForest",
+  "Neural Network"
+)
+
+final.results.extended |>
+  filter(Model %in% selected.models) |>
+  select(
+    Model,
+    CVAccuracy,
+    TestAccuracy,
+    AUC,
+    Brier,
+    P50
+  ) |>
+  knitr::kable(
+    digits = 4,
+    caption = "Performance of Representative Classifiers"
+  )
+```
+
+```{r final-roc-curves}
+final.roc.models <- c(
+  "Logistic",
+  "Combined Logistic",
+  "RandomForest",
+  "Neural Network"
+)
+
+final.roc.curves <- setNames(
+  lapply(
+    final.roc.models,
+    function(m) {
+      roc(
+        test.model$target,
+        probabilities.final[, m],
+        levels = c("Disliked", "Liked"),
+        direction = "<",
+        quiet = TRUE
+      )
+    }
+  ),
+  final.roc.models
+)
+
+ggroc(
+  final.roc.curves,
+  legacy.axes = TRUE,
+  linewidth = 1
+) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  labs(
+    title = "Final ROC Comparison",
+    x = "False Positive Rate",
+    y = "True Positive Rate",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+```{r final-recommendation-plot}
+precision.final |>
+  filter(
+    Model %in% c(
+      "Logistic",
+      "Combined Logistic",
+      "RandomForest",
+      "Neural Network"
+    )
+  ) |>
+  ggplot(
+    aes(
+      x = K,
+      y = Precision,
+      color = Model
+    )
+  ) +
+  geom_hline(
+    yintercept = random.precision,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(
+    breaks = k.values
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Final Recommendation Performance",
+    subtitle = "Dashed line represents random recommendation precision",
+    x = "Number of Recommended Songs",
+    y = "Precision@K",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+### 30.3 Final Classifier Selection
+
+```{r final-model-selection}
+selected.classifier <- cv.extended |>
+  arrange(desc(CVAccuracy)) |>
+  slice_head(n = 1)
+
+knitr::kable(
+  selected.classifier,
+  digits = 4
+)
+```
+
 
 
 
