@@ -1,0 +1,60 @@
+---
+title: "Predicting Music Preferences Using Machine Learning"
+author: "Anthony Lotruglio, Grace Rendino, Luke Freeborn"
+date: "2026-12-09"
+output: pdf_document
+---
+# Introduction
+With the growing availability of digital music, listeners have access to millions of songs across streaming platforms. Although this provides opportunities for music discovery, identifying songs that align with individual preferences can be challenging. Personalized recommendation systems address this problem by using information about musical characteristics and listener behavior to identify songs that users are likely to enjoy.
+
+This project investigates whether machine learning can predict individual music preferences using Spotify audio characteristics. Our objectives are threefold: (1) develop and evaluate classification models that predict whether a listener will like or dislike a song, (2) identify the musical characteristics and relationships most informative of listener preferences, and (3) translate predicted preference scores into personalized song recommendations. By addressing both prediction and inference, we aim to understand not only how accurately preferences can be predicted, but also which musical characteristics contribute to these predictions.
+
+We compare several statistical learning methods, including logistic regression, regularized regression, classification trees, random forests, and neural networks. We also investigate nonlinear relationships and interactions between audio characteristics to determine whether more flexible model specifications improve predictive performance. Models are evaluated using grouped cross-validation and a held-out test set, with additional analyses examining variable importance, probability calibration, and recommendation quality. Ultimately, this project provides a proof of concept for using musical characteristics to support personalized music discovery.
+
+# Data and Exploratory Analysis
+
+## Data Description
+Our data comes from the Spotify Song Attributes dataset on Kaggle, containing 2,017 observations and 17 variables representing a single listener's historical music preferences. The binary response variable, target, indicates whether a song was liked (1) or disliked (0).
+
+We use 13 predictors: acousticness, danceability, duration, energy, instrumentalness, liveness, loudness, speechiness, tempo, valence, key, mode, and time signature. Artist names and song titles are excluded from modeling to ensure predictions rely on musical characteristics rather than song identity.
+
+## Data Preprocessing
+The dataset contained no missing values. Removing the index column and five exact duplicates left 2,012 observations. Musical key, mode, and time signature were treated as categorical variables, uncommon time signatures were grouped, and duration was converted to minutes.
+
+Using a random seed of 325, we created an approximately 80/20 training-testing split, containing 1,612 and 400 observations, respectively. Matching artist and song title combinations were grouped within the same partition to prevent data leakage.
+
+## Exploratory Findings
+
+# Methodology
+
+## Training and Model Selection
+
+## Classification Models
+
+## Evaluation Metrics
+
+## Statistical Inference
+
+## Recommendation Framework
+
+# Results
+
+## Predictive Performance
+
+## Nonlinear Relationships and Interactions
+
+## Variable Importance
+
+## Probability Calibration
+
+## Recommendation Performance
+
+## Robustness and Generalization
+
+# Conclusion
+
+## Key Findings
+
+## Limitations and Future Research
+
+# References
