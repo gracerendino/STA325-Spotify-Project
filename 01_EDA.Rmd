@@ -5115,6 +5115,10 @@ knitr::kable(
 )
 ```
 
+```{r}
+saveRDS(train, "train.rds")
+saveRDS(test, "test.rds")
+```
 
 
 
