@@ -2,62 +2,85 @@
 title: "Predicting Music Preferences Using Machine Learning"
 author: "Anthony Lotruglio, Grace Rendino, Luke Freeborn"
 date: "2026-12-09"
-output: pdf_document
+output:
+  pdf_document:
+    latex_engine: xelatex
+    fig_caption: true
+fontsize: 11pt
+geometry: margin=0.85in
+header-includes:
+  - \usepackage{float}
 ---
 
-```{r, include = FALSE}
-library(tidyverse)
-library(dplyr)       # select, mutate, filter
-library(ggplot2)     # plots
-library(corrplot)    # heatmap
-library(glmnet)      # LASSO / ridge / elastic net
-library(randomForest) # random forest
-library(tree)        # classification tree
-library(nnet)        # neural network
-library(pROC)        # ROC / AUC
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 3.2,
+  out.width = "90%"
+)
 
+library(tidyverse)
+library(dplyr)
+library(ggplot2)
+library(corrplot)
+library(glmnet)
+library(randomForest)
+library(tree)
+library(nnet)
+library(pROC)
+library(patchwork)
 ```
 
 # Introduction
 
-With the growing availability of digital music, listeners have access to millions of songs across streaming platforms. Although this provides opportunities for music discovery, identifying songs that align with individual preferences can be challenging. Personalized recommendation systems address this problem by using information about musical characteristics and listener behavior to identify songs that users are likely to enjoy.
+Digital streaming platforms provide access to millions of songs, making it increasingly challenging for listeners to discover music aligned with their preferences. Personalized recommendation systems address this challenge by identifying songs that users are likely to enjoy.
 
-This project investigates whether machine learning can predict individual music preferences using Spotify audio characteristics. Our objectives are threefold: (1) develop and evaluate classification models that predict whether a listener will like or dislike a song, (2) identify the musical characteristics and relationships most informative of listener preferences, and (3) translate predicted preference scores into personalized song recommendations. By addressing both prediction and inference, we aim to understand not only how accurately preferences can be predicted, but also which musical characteristics contribute to these predictions.
+This project investigates whether machine learning can predict individual music preferences using Spotify audio characteristics. Our objectives are threefold: (1) predict whether a listener will like or dislike a song, (2) identify the audio characteristics and interactions most informative of listener preferences, and (3) translate predicted probabilities into personalized song recommendations. We therefore emphasize both predictive performance and statistical interpretation.
 
-This aims to benefit the Spotify platform / app for its users. Improved recommendation systems and better understanding of user preferences would allow for a more pleasurable and sticky experience with the platform. This would provide a more distinguished and tailored user experience benefitting new song discovery and widening Spotify's moat compared to other music streaming platforms.
+This aims to benefit the Spotify platform / app for its users. Improved recommendation systems and better understanding of user preferences would allow for a more pleasurable and sticky experience with the platform. This would provide a more distinguished and tailored user experience benefitting new song discovery and widening Spotify’s moat compared to other music streaming platforms.
 
-We compare several statistical learning methods, including logistic regression, regularized regression, classification trees, random forests, and neural networks. We also investigate nonlinear relationships and interactions between audio characteristics to determine whether more flexible model specifications improve predictive performance. Models are evaluated using grouped cross-validation and a held-out test set, with additional analyses examining variable importance, probability calibration, and recommendation quality. Ultimately, this project provides a proof of concept for using musical characteristics to support personalized music discovery.
+We compare logistic regression, regularized regression, classification trees, random forests, and neural networks using grouped cross-validation and held-out evaluation. Additional analyses investigate feature importance, nonlinear relationships, probability calibration, and recommendation quality, providing a proof of concept for audio-based personalized music discovery.
+
+Musical preferences may depend on combinations of audio characteristics rather than individual features alone. For example, the appeal of energetic music may depend on its danceability or loudness, while preferences for acoustic music may vary with the presence of vocals. These hypotheses motivate nonlinear and interaction models that relax the additive assumptions of baseline logistic regression.
 
 # Data and Exploratory Analysis
 
 ## Data Description
 
-Our data comes from the Spotify Song Attributes dataset on Kaggle, containing 2,017 observations and 17 variables representing a single listener's historical music preferences. The binary response variable, target, indicates whether a song was liked (1) or disliked (0).
+We use the Spotify Song Attributes dataset from Kaggle, containing 2,017 observations and 17 variables representing a single listener's historical music preferences. The binary response, target, indicates whether a song was liked (1) or disliked (0). The 13 predictors comprise ten quantitative and three categorical audio characteristics, summarized in Table 1. Artist names and song titles are retained for grouping and recommendation identification but excluded from modeling.
 
-We use 13 predictors: acousticness, danceability, duration, energy, instrumentalness, liveness, loudness, speechiness, tempo, valence, key, mode, and time signature. Artist names and song titles are excluded from modeling to ensure predictions rely on musical characteristics rather than song identity.
+| Feature(s) | Description |
+|:---|:---|
+| Acousticness, instrumentalness | Estimated acoustic content and absence of vocals (0–1) |
+| Danceability, energy | Suitability for dancing and perceived intensity (0–1) |
+| Liveness, speechiness | Estimated live-audience presence and spoken-word content (0–1) |
+| Valence | Musical positivity (0–1) |
+| Loudness, tempo, duration | Decibels, beats per minute, and minutes, respectively |
+| Key, mode, time signature | Pitch class, major/minor modality, and beats per measure (categorical) |
+
+: Audio predictors and their measurement scales.
 
 ## Data Preprocessing
 
-The dataset contained no missing values. Removing the index column and five exact duplicates left 2,012 observations. Musical key, mode, and time signature were treated as categorical variables, uncommon time signatures were grouped, and duration was converted to minutes.
+The dataset contained no missing values. Removing the index column and five exact duplicate observations left 2,012 records. Key, mode, and time signature were treated as categorical variables, uncommon time signatures were grouped, and duration was converted to minutes.
 
-Using a random seed of 325, we created an approximately 80/20 training-testing split, containing 1,612 and 400 observations, respectively. Matching artist and song title combinations were grouped within the same partition to prevent data leakage.
+Using random seed 325, we constructed an approximately 80/20 training-test split (1,612 and 400 observations). Repeated artist–title combinations were retained because they may represent alternative recordings, although two combinations had conflicting preference labels. Matching artist–title groups were kept within the same partition and cross-validation fold to prevent leakage across matching songs.
+
+For recommendation evaluation, we retained the first observation per artist–title combination independently of model scores and observed preferences, yielding 397 distinct test-set candidate songs.
 
 ## Exploratory Findings
 
-The classes are balanced overall. The training set has 823 liked songs (51.1%) abd 789 disliked songs (48.9%). The test set is 48%, meaning a classifier that always predicted the training majority class would score 48% on the test set, which is thus our accuracy baseline. Due to the balance in our classes, accuracy is a reasonable metric for use, and rebalancing is not necessary
+The training set contains 823 liked songs (51.1%) and 789 disliked songs (48.9%), while 48.0% of test observations are liked. Predicting the training majority class therefore yields a test accuracy baseline of 48.0%. Given the relatively balanced classes, we retain their original proportions without resampling.
 
-Liked songs are more danceable, more positive, and less acoustic. Average danceability is 0.647 for liked songs versus 0.588 for disliked, valence is 0.523 versus 0.467, and acousticness is 0.155 versus 0.222. Energy and tempo differ little between groups.
+Liked songs exhibit higher average danceability (0.647 versus 0.588) and valence (0.523 versus 0.467), but lower acousticness (0.155 versus 0.222). Energy and tempo differ relatively little between preference groups. Nevertheless, the substantial overlap in feature distributions motivates multivariate and nonlinear classification models.
 
-No single feature separates the classes. The boxplots show heavy overlap, and in the energy versus danceability scatterplot liked and disliked songs are intermixed with no clear linear boundary. This motivates multivariate and nonlinear models.
+Energy and loudness are strongly correlated (0.76), while acousticness is negatively correlated with energy (−0.65) and loudness (−0.56). Danceability and valence are moderately correlated (0.46). These relationships motivate regularization and careful interpretation of individual feature effects. However, adjusted generalized variance inflation factors remain modest (maximum 1.91), suggesting limited evidence of severe multicollinearity.
 
-Several predictors are correlated. Energy and loudness are strongly positively correlated (0.76), and acousticness is negatively correlated with energy (-0.65) and loudness (-0.56). Danceability and valence have a moderate correlation of 0.46. Generalized variance inflation factors for the logistic model are modest (largest adjusted value 1.91 for energy), so multicollinearity does not invalidate the models, but it does complicate interpretation of individual coefficients and motivates regularization and accumulated local effects later.
-
-```{r correlation-heatmap, fig.width=6, fig.height=5, echo = FALSE}
-
-
-
-
-
+```{r correlation-heatmap, fig.pos="H", fig.width=5.5, fig.height=3.7, out.width="65%", fig.cap="Pearson correlations among quantitative audio predictors in the training dataset."}
 load("modeling_objects.RData")
 
 train <- readRDS("train.rds")
@@ -94,29 +117,158 @@ corrplot(
 )
 ```
 
+```{r eda-boxplots-final, fig.pos="H", fig.width=7, fig.height=2.3, out.width="95%", fig.cap="Audio feature distributions overlap substantially between liked and disliked songs."}
+train |>
+  select(
+    target,
+    danceability,
+    valence,
+    acousticness,
+    energy
+  ) |>
+  pivot_longer(
+    cols = -target,
+    names_to = "Feature",
+    values_to = "Value"
+  ) |>
+  ggplot(aes(x = target, y = Value, fill = target)) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  facet_wrap(~ Feature, nrow = 1) +
+  scale_fill_manual(
+    values = c(
+      "Disliked" = "gray60",
+      "Liked" = "#1DB954"
+    )
+  ) +
+  labs(
+    x = NULL,
+    y = "Feature value"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
 # Methodology
 
 ## Validation design
 
-All model selection uses five-fold cross validation on the training set, with folds formed by artist and song title so that repeated recordings of a song never occur on multiple folds. The 400 song test set is used only for final evaluation and never for choosing models or tuning parameters. Tuning parameters such as the number of predictors tried per split in the random forest or the penalty in regularized models are chosen by cross-validation.
+Hyperparameters and primary classifier selection are determined using five-fold cross-validation on the training dataset, grouping observations by artist and song title. The 400-observation test set evaluates classification, probability estimation, and recommendation performance. Because the holdout was examined during iterative model development, its results should be interpreted as exploratory rather than fully independent.
 
-Because artists often share a consistent sound, grouping by song alone could make validation optimistic for artists already seen in training. As a robustness check we repeat cross-validation for three representative models with all songs by the same artist assigned to the same fold.
+As a robustness check, we repeat cross-validation for three representative models, assigning all songs by the same artist to the same fold to evaluate generalization to unrepresented artists.
 
 ## Candidate models
 
-We compare a progression from simple to flexible models: ordinary logistic regression; LASSO, ridge, and elastic net logistic regression, motivated by correlated predictors; a pruned classification tree (six terminal nodes); a random forest; a single-hidden-layer neural network; and expanded logistic regressions that add quadratic terms (danceability, acousticness, valence) and five hypothesized interactions (danceabilityxenergy, danceabilityxvalence, energy×loudness, acousticnessxinstrumentalness, instrumentalnessxspeechiness). The expanded models test whether the gap between linear models and tree-based models is explained by nonlinearity and interactions, and they give a more interpretable alternative to the forest.
+We compare ordinary logistic regression, ridge, LASSO, elastic net, a pruned classification tree, random forest, and a single-hidden-layer neural network. Expanded logistic models include quadratic terms for danceability, acousticness, and valence, as well as five hypothesized interactions: danceability–energy, danceability–valence, energy–loudness, acousticness–instrumentalness, and instrumentalness–speechiness. These models investigate whether explicitly modeling nonlinearities and interactions can narrow the performance gap between additive regression and tree-based classifiers. The selected classification tree contains six terminal nodes, and the selected neural network contains five hidden units with a weight decay parameter of 0.1.
 
-## Evaluation Metrics
+### Logistic Regression and Regularization
 
-We report accuracy and AUC for classification and ranking quality. We report the Brier score (mean squared error of predicted probabilities) and log loss, which penalizes confident mistakes. Both are compared against a constant-probability baseline (Brier 0.2505, log loss 0.6942). Calibration is assessed with binned reliability plots and with the calibration intercept and slope from regressing outcomes on the logit of predicted probabilities; a slope below one indicates overconfidence and above one indicates underconfidence.
+Let $Y_i \in \{0,1\}$ denote listener preference and
+$\mathbf{x}_i$ denote the encoded audio characteristics.
+The baseline logistic regression models the probability
+of liking a song as
 
-For recommendation, we rank held-out songs by predicted probability of being liked and compute [Precision\@K](mailto:Precision@K){.email}, the share of the top K songs that were actually liked. We compare this to the 48.1% precision expected from random selection among the 397 candidate songs, reporting lift as the ratio.
+$$
+p_i = P(Y_i=1 \mid \mathbf{x}_i)
+= \frac{1}{1+\exp[-(\beta_0+\mathbf{x}_i^\top\boldsymbol{\beta})]}.
+$$
+
+To investigate whether coefficient shrinkage improves
+generalization, we minimize the negative average
+log-likelihood with an elastic net penalty:
+
+$$
+-\frac{1}{n}\ell(\beta_0,\boldsymbol{\beta})
++\lambda\left[
+\alpha\|\boldsymbol{\beta}\|_1+
+\frac{1-\alpha}{2}\|\boldsymbol{\beta}\|_2^2
+\right].
+$$
+
+Here, $\alpha=0$ corresponds to ridge, $\alpha=1$ to LASSO,
+and intermediate values combine both penalties.
+The regularization strength $\lambda$ and mixing parameter
+$\alpha$ are selected using grouped cross-validation.
+
+### Nonlinearities and Interactions
+
+We expand the logistic regression specification to allow
+nonlinear and conditional relationships between audio features:
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=
+\beta_0+\mathbf{x}_i^\top\boldsymbol{\beta}
++\sum_{j\in Q}\gamma_jx_{ij}^2
++\sum_{(j,k)\in S}\delta_{jk}x_{ij}x_{ik},
+$$
+
+Here, $Q$ and $S$ denote the selected quadratic predictors
+and interaction pairs, respectively. All corresponding main
+effects are retained. Elastic net regularization is also
+applied to the expanded feature matrix.
+
+### Random Forest
+
+The selected random forest consists of 500 classification
+trees fitted to bootstrap samples of the training observations,
+with two randomly selected candidate predictors considered
+at each split ($mtry=2$).
+
+$$
+\hat{p}_{RF}(\mathbf{x})
+=
+\frac{1}{500}
+\sum_{b=1}^{500}
+\mathbb{1}\{T_b(\mathbf{x})=1\},
+$$
+
+where $T_b(\mathbf{x})$ is the predicted class of tree $b$.
+The resulting proportion of votes for the liked class
+provides a preference score, while ensemble averaging
+reduces sensitivity to individual trees.
+
+### Probability Recalibration
+
+We fit a logistic calibration model using out-of-fold
+random forest predictions from the training dataset:
+
+$$
+\operatorname{logit}(\hat{p}_{cal})
+=
+a+b\operatorname{logit}(\hat{p}_{RF}).
+$$
+
+The fitted recommendation model is
+
+$$
+\hat{p}_{cal}(\mathbf{x})
+=
+\operatorname{logit}^{-1}
+\left[
+-0.07998+
+1.55873\operatorname{logit}(\hat{p}_{RF}(\mathbf{x}))
+\right].
+$$
+
+The positive slope preserves song rankings while adjusting
+the numerical probability estimates. Calibration was
+evaluated on the existing test set. 
+
+## Evaluation Metrics and Recommendation Framework
+
+We evaluate classification using accuracy at a probability threshold of 0.5 and ranking performance using ROC-AUC. Probability estimates are evaluated using the Brier score, log loss, reliability plots, and calibration intercepts and slopes. The constant-probability baseline predicts the training proportion of liked songs.
+
+Our primary recommendation objective is ranking rather than binary classification. Candidate songs are ranked by their estimated probability of being liked, with the top $K$ selected for recommendation. Precision@$K$ measures the proportion of these songs that are actually liked, while lift compares this proportion with the 48.1% expected under random selection.
+
+Alternatively, probability thresholds can restrict recommendations to songs satisfying a specified level of predicted preference. Classification confidence is defined as $C_i=\max(\hat{p}_i,1-\hat{p}_i)$, allowing evaluation of the trade-off between accuracy and coverage.
 
 ## Uncertainty
 
-Test metrics from 400 songs are quite noisy (no pun intended). We quantify this with a grouped bootstrap that resamples artist-title groups rather than individual songs, and we compute paired differences between models on the same resamples so that comparisons account for shared sampling variation. These interval reflect finite test-set uncertainty for the fitted models, they do not include the uncertainty from model training and selection.
+We quantify test-set sampling uncertainty using 2,000 grouped bootstrap resamples of artist–title combinations. Paired performance differences are calculated using identical resamples across models, accounting for their shared evaluation observations. The resulting 95% percentile intervals reflect uncertainty conditional on the fitted models and exclude uncertainty from model training and selection.
 
-# Model Comparison and Uncertainty
+# Results
+
+## Model Comparison and Selection
 
 ```{r comprehensive-results, echo = FALSE}
 model.table <- data.frame(
@@ -137,114 +289,189 @@ knitr::kable(
   model.table,
   digits = 3,
   booktabs = TRUE,
-  col.names = c("Model", "CV accuracy", "Test accuracy", "AUC", "Brier"),
-  caption = "The random forest has the best cross-validated accuracy, test accuracy, AUC and Brier score (lower is better). Models are sorted by CV accuracy."
+  col.names = c(
+  "Model",
+  "CV Accuracy",
+  "Test Accuracy",
+  "AUC",
+  "Brier"
+),
+  caption = "Predictive performance of candidate classifiers before probability recalibration, ordered by cross-validation accuracy. Lower Brier scores indicate better probabilistic predictions."
 )
 ```
 
-Ordinary logistic regression reaches 67.1% cross-validated accuracy. Regularization does not help: LASSO (67.6%), ridge (67.0%), and elastic net (67.5%) are all within noise of the unpenalized model, and LASSO still retains 20 of 23 coefficients. The limitation is therefore the additive linear form, not overfitting or collinearity.
+Regularization produced minimal improvements over ordinary logistic regression: cross-validation accuracy remained between 67.0% and 67.6% across ridge, LASSO, and elastic net. In contrast, the combined quadratic and interaction model achieved 72.3%, suggesting that insufficient model flexibility is a more important predictive limitation than coefficient shrinkage alone.
 
-The pruned tree jumps to 72.5%, using instrumentalness, speechiness, energy, loudness, and valence, and the random forest reaches 76.4% cross-validated accuracy (best at two predictors per split), 76.8% test accuracy, and an AUC of 0.853. The random forest also has the best probability scores: its Brier score of 0.1635 and log loss of 0.5005 are 34.7% and 27.9% below the constant-probability baselines.
+Random forest achieved the highest cross-validation accuracy (76.4%), followed by expanded regularized logistic regression (72.6%) and the classification tree (72.5%). The forest also achieved the strongest test-set discrimination (AUC = 0.853) and probability estimation, reducing Brier score and log loss by 34.7% and 27.9%, respectively, relative to constant-probability predictions. The neural network achieved only 68.2% cross-validation accuracy, suggesting that greater model complexity does not necessarily improve generalization for this dataset.
 
-The neural network, restricted to one hidden layer and tuned by cross-validation, reached only 68.2% CV accuracy and 67.0% test accuracy. Larger networks performed worse, consistent with a small dataset of about 1,600 training songs where added flexibility mostly adds variance. On a small tabular dataset like this one, the forest gives a better balance between flexibility and generalization.
+## Model Performance Uncertainty
 
-## Is the random forest's advantage legitimate?
-
-```{r echo=FALSE}
-ggplot(
-  paired.results,
-  aes(
-    x = Comparison,
-    y = Improvement
-  )
-) +
-  geom_hline(
-    yintercept = 0,
+```{r paired-bootstrap-final, fig.width=7, fig.height=2.8, out.width="100%", fig.cap="Paired 95% grouped bootstrap intervals for performance improvements relative to competing classifiers. Positive differences favor random forest."}
+paired.results |>
+  mutate(
+    Comparison = recode(
+      Comparison,
+      "RF vs. Expanded Regularized Logistic" = "Expanded regularized",
+      "RF vs. Combined Logistic" = "Combined logistic",
+      "RF vs. Logistic" = "Logistic",
+      "RF vs. Neural Network" = "Neural network"
+    ),
+    Metric = recode(
+      Metric,
+      "LogLoss" = "Log loss",
+      "Brier" = "Brier score"
+    )
+  ) |>
+  ggplot(aes(x = Improvement, y = Comparison)) +
+  geom_vline(
+    xintercept = 0,
     linetype = "dashed",
     color = "gray50"
   ) +
   geom_errorbar(
-    aes(
-      ymin = Lower,
-      ymax = Upper
-    ),
+    aes(xmin = Lower, xmax = Upper),
+    orientation = "y",
     width = 0.15,
     color = "#1DB954"
   ) +
   geom_point(
     color = "#1DB954",
-    size = 3
+    size = 2.5
   ) +
   facet_wrap(
     ~ Metric,
-    scales = "free_y",
+    scales = "free_x",
     ncol = 2
   ) +
-  coord_flip() +
   labs(
-    title = "Paired Differences in Predictive Performance",
-    subtitle = "Positive values favor random forest",
-    x = NULL,
-    y = "Performance Improvement"
+    x = "Performance improvement",
+    y = NULL
   ) +
-  theme_minimal()
+  theme_minimal(base_size = 10) +
+  theme(
+    panel.spacing = grid::unit(0.8, "lines")
+  )
 ```
 
-The grouped bootsrap gives a 95% interval of 0.726 to 0.807 for the forest's test accuracy and 0.813 to 0.888 for its AUC. Paired differences show the forest clearly outperforms orgindary logistic regression (accuracy +13.8 points) and the neural network (accuracy +9.8 points).
+Random forest achieved a test accuracy of 76.75% (95% bootstrap interval: 72.6–80.7%). Its accuracy advantage over combined logistic regression was 3.25 percentage points, with an interval of −0.75 to 7.27 points, making the improvement inconclusive on accuracy alone.
 
-The comparison with the combined logistic model is more nuanced, and we report it as it is. The forest’s accuracy advantage is 3.3 points, with an interval of -0.8 to +7.3 points that includes zero, so we cannot claim a better classifier on accuracy alone. But the forest is better on the metrics that matter for ranking and probability estimation: AUC (+0.052, interval 0.021 to 0.084), Brier score (-0.021, interval 0.008 to 0.034), and log loss (-0.058, interval 0.026 to 0.093) all have intervals excluding zero. Because our application ranks songs and needs reliable probabilities, we select the random forest, and we present the combined logistic model as a competitive and more interpretable alternative.
+However, random forest improved AUC by 0.052 (95% interval: 0.021–0.084), reduced Brier score by 0.021 (0.008–0.034), and reduced log loss by 0.058 (0.026–0.093). All three intervals exclude zero. These findings support selecting random forest for the recommendation objective, while combined logistic regression remains a competitive and more interpretable alternative.
 
-Two diagnostics support this choice. The forest’s training accuracy is 99.9%, but the held-out measures agree with each other: out-of-bag accuracy is 78.2% with 500 trees, cross-validation is 76.4%, and test accuracy is 76.8%. Fold-to-fold accuracy does vary more for the forest (71.5% to 80.1%) than for the combined logistic model (70.6% to 73.9%).
-
-## Recommendation Framework
-
-We translate classification predictions into personalized recommendations by ranking candidate songs in descending order of their predicted probability of being liked. Rather than relying on a binary classification threshold, this approach prioritizes songs with the highest predicted preference scores. Recommendation quality is evaluated using Precision\@K and lift relative to random selection, allowing us to assess the practical effectiveness of each model in generating personalized song recommendations.
-
-# Results
-
-## Predictive Performance
-
-Random forest achieved the highest cross-validation accuracy (76.43%) among the candidate classifiers, with a test accuracy of 76.75% and an AUC of 0.8532, substantially outperforming the majority-class test baseline of 48%. Regularization alone provided minimal improvements, while incorporating nonlinearities and interactions substantially improved logistic regression performance.
+Despite a substantial training-validation accuracy gap (99.9% versus 76.4%), random forest achieves similar grouped CV and test accuracy. Out-of-bag accuracy stabilizes at approximately 78.2% with 500 trees, although OOB sampling does not preserve song groups. Fold-level accuracy varies more for random forest (71.5–80.1%) than for combined logistic regression (70.6–73.9%).
 
 ## Nonlinear Relationships and Interactions
 
-Adding quadratic and interaction terms increased logistic regression cross-validation accuracy from 67.12% to 72.27% and test accuracy from 63.00% to 73.50%. The energy-loudness interaction suggests that increasing energy is associated with stronger preference among quieter songs, while this relationship weakens at higher loudness levels. These findings highlight the importance of modeling combinations of musical characteristics.
+Adding five interaction terms reduced residual deviance by 162.8 relative to ordinary logistic regression (5 degrees of freedom, $p<0.001$). Combining interactions and quadratic effects reduced AIC from 2012.8 to 1817.4, increasing CV accuracy from 67.12% to 72.27% and test accuracy from 63.0% to 73.5%.
 
-```{r}
+The strongest statistical evidence of interactions occurs between energy and loudness ($\hat{\delta}=-0.752$) and danceability and valence ($\hat{\delta}=-15.431$). The negative energy–loudness interaction indicates that energy's association with the log-odds of liking a song weakens as loudness increases. This helps explain why energy contributed little as an additive main effect but ranked highly in random forest importance. These significance tests are exploratory and do not adjust for repeated recordings or multiple comparisons.
+
+```{r energy-loudness-final, fig.width=7, fig.height=2.5, out.width="90%", fig.cap="Conditional predicted preference across energy levels at the 25th, 50th, and 75th percentiles of loudness, with other predictors fixed at their training medians or modes. Shading indicates approximate pointwise 95% confidence intervals."}
 p.energy.loudness
 ```
 
-## Variable Importance
+At high energy levels, predicted preference ranges from approximately 22% for louder songs to 66% for quieter songs, holding other features fixed.
 
-Random forest permutation importance identified instrumentalness, loudness, speechiness, energy, and danceability as particularly informative predictors. Energy's importance, despite its limited contribution as an additive main effect in regularized logistic regression, further supports investigating nonlinear relationships and interactions. These importance scores measure predictive usefulness rather than causal effects.
+## Random Forest Interpretation
 
-```{r}
+Permutation importance identifies instrumentalness, loudness, speechiness, energy, and danceability as particularly informative predictors. Instrumentalness also exhibits a strong nonlinear relationship with preference: partial dependence indicates that average predicted preference increases from approximately 42% to 67% across its observed range, with a sharp increase near small positive values. This is consistent with instrumentalness being the first splitting variable in the classification tree. These findings describe predictive associations rather than causal effects.
+
+```{r rf-interpretation-combined, fig.width=8, fig.height=3.2, out.width="100%", fig.cap="Random forest interpretation. Left: permutation importance across audio predictors. Right: partial dependence of instrumentalness on a logarithmic scale."}
 imp <- as.data.frame(importance(fit.rf, type = 1))
 imp$Feature <- rownames(imp)
 
-ggplot(imp, aes(
-  x = reorder(Feature, MeanDecreaseAccuracy),
-  y = MeanDecreaseAccuracy
-)) +
+p.importance <- ggplot(
+  imp,
+  aes(
+    x = reorder(Feature, MeanDecreaseAccuracy),
+    y = MeanDecreaseAccuracy
+  )
+) +
   geom_col(fill = "#1DB954", width = 0.7) +
   coord_flip() +
   labs(
-    title = "Random Forest Permutation Importance",
     x = NULL,
-    y = "Mean Decrease in Accuracy (Importance Score)"
+    y = "Permutation importance"
   ) +
-  theme_minimal()
+  theme_minimal(base_size = 10)
+
+p.instrumentalness <- pdp.data |>
+  filter(Feature == "instrumentalness") |>
+  mutate(LogInstrumentalness = log10(Value + 1e-6)) |>
+  ggplot(aes(x = LogInstrumentalness, y = Probability)) +
+  geom_line(
+    color = "#1DB954",
+    linewidth = 1
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    x = expression(log[10](Instrumentalness + 10^{-6})),
+    y = "Average P(Liked)"
+  ) +
+  theme_minimal(base_size = 10)
+
+(p.importance | p.instrumentalness) +
+  plot_annotation(tag_levels = "A")
 ```
+
+Accumulated local effects reveal a non-monotonic relationship between energy and predicted preference, with preference increasing at lower energy levels before declining at higher levels. Predicted preference also declines substantially for louder songs. These relationships reinforce the importance of nonlinear modeling, while ALE reduces extrapolation across unlikely combinations of correlated predictors.
 
 ## Probability Calibration
 
-Calibration reduced the random forest's Brier score from 0.1635 to 0.1566 and log loss from 0.5005 to 0.4792. Test accuracy increased from 76.75% to 77.75%, while AUC and recommendation rankings remained unchanged. These findings suggest that calibration improved probability estimation without sacrificing ranking performance.
+The original random forest exhibited underconfidence, with observed preference frequencies generally more extreme than its predicted probabilities. Logistic recalibration mitigated this issue, improving the test calibration slope from 1.581 to 1.014, approaching the ideal value of one. The reliability plot illustrates this improvement, with recalibrated probabilities generally aligning more closely with observed frequencies.
+
+Recalibration reduced the Brier score from 0.1635 to 0.1566 and log loss from 0.5005 to 0.4792, while test accuracy increased from 76.75% to 77.75%. Because the calibration transformation is monotonic, ROC-AUC and song rankings remained unchanged. Its primary benefit is therefore improved probability reliability rather than improved ranking performance.
+
+Predictive confidence was also informative: restricting original random forest classifications to confidence scores of at least 75% increased accuracy to 92.1%, while retaining 37.8% of test observations. Furthermore, applying a 90% calibrated probability threshold identified 51 test observations, of which 46 were liked (90.2% precision). These illustrative thresholds demonstrate how calibrated probabilities can support more interpretable recommendation decisions while balancing recommendation quantity and reliability.
+
+```{r calibration-final, fig.width=6.5, fig.height=2.8, out.width="85%", fig.cap="Test-set reliability before and after logistic recalibration of random forest predictions. Point sizes indicate the number of observations in each probability bin; the dashed diagonal represents perfect calibration."}
+ggplot(
+  rf.calibration.data,
+  aes(
+    x = MeanProbability,
+    y = ObservedFrequency,
+    color = Model
+  )
+) +
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(linewidth = 0.9) +
+  geom_point(aes(size = Count)) +
+  scale_color_manual(
+    values = c(
+      "Original" = "gray50",
+      "Calibrated" = "#1DB954"
+    )
+  ) +
+  scale_x_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.25)
+  ) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.25)
+  ) +
+  coord_equal() +
+  labs(
+    x = "Mean predicted probability",
+    y = "Observed proportion liked",
+    color = NULL,
+    size = "Songs"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
 
 ## Recommendation Performance
 
-Random forest achieved Precision\@10 of 100%, Precision\@50 of 92%, and Precision\@100 of 89%. Of the 50 highest-ranked candidate songs, 46 were liked by the listener, representing 1.91 times the precision expected from random selection. These findings demonstrate the practical potential of audio-based personalized recommendations.
+Random forest achieved Precision@10 of 100%, Precision@50 of 92%, and Precision@100 of 89%. Among the 50 highest-ranked candidate songs, 46 were liked, compared with approximately 24 expected under random selection. This represents a recommendation lift of 1.91 and demonstrates the practical value of prioritizing songs by predicted preference.
 
-```{r}
+```{r precision-final-plot, fig.width=7, fig.height=2.7, out.width="90%", fig.cap="Recommendation precision across playlist sizes. Random forest maintains substantially higher precision than the 48.1% expected from random selection, particularly for larger playlists."}
 precision.final |>
   filter(Model %in% c(
     "RandomForest",
@@ -259,43 +486,67 @@ precision.final |>
     linetype = "dashed",
     color = "gray50"
   ) +
-  scale_color_manual(values = c(
+  scale_color_manual(
+  values = c(
     "RandomForest" = "#1DB954",
     "Logistic" = "gray50",
     "Combined Logistic" = "steelblue"
-  )) +
+  ),
+  labels = c(
+    "RandomForest" = "Random forest",
+    "Logistic" = "Logistic regression",
+    "Combined Logistic" = "Combined logistic"
+  )
+) +
   scale_x_continuous(breaks = c(5, 10, 20, 50, 100)) +
   scale_y_continuous(
     limits = c(0, 1),
     labels = scales::label_percent()
   ) +
   labs(
-    title = "Personalized Recommendation Performance",
-    subtitle = "Dashed line represents random selection",
-    x = "Number of Recommended Songs",
-    y = "Precision@K",
-    color = NULL
-  ) +
+  x = "Number of recommended songs",
+  y = "Precision@K",
+  color = NULL
+) +
   theme_minimal() +
   theme(legend.position = "bottom")
 ```
 
 ## Robustness and Generalization
 
-Random forest achieved 76.49% accuracy under artist-grouped cross-validation, compared with 76.43% under song-grouped validation. This suggests that predictive performance does not depend heavily on artists being represented in training. Paired bootstrap comparisons also favor random forest over ordinary logistic regression and the neural network, although its accuracy advantage over combined logistic regression was not statistically conclusive. Generalizability remains limited by the dataset's representation of a single listener.
+Random forest achieved 76.49% accuracy under artist-grouped cross-validation, compared with 76.43% under song-grouped validation. On the test set, accuracy was 78.2% for songs by unrepresented artists and 75.0% for represented artists. These results suggest that predictive performance is not substantially dependent on artists being represented in training, although generalizability across listeners remains untested.
 
 # Conclusion
 
 ## Key Findings
 
-Our results demonstrate that Spotify audio characteristics contain meaningful predictive information about individual music preferences. Random forest was the strongest classifier based on cross-validation, with its calibrated version achieving 77.75% test accuracy and an AUC of 0.8532. Regularization alone provided minimal improvements, while incorporating nonlinearities and interactions substantially improved logistic regression performance.
+Spotify audio characteristics provide meaningful predictive information about individual music preferences, particularly when nonlinearities and interactions are incorporated. Random forest achieved the strongest grouped cross-validation performance, while logistic recalibration improved its probability estimates without changing song rankings.
 
-Instrumentalness, loudness, speechiness, energy, and danceability emerged as particularly informative predictors. The random forest achieved 92% precision among its top 50 recommendations, nearly doubling the expected precision of random selection. These findings highlight the potential of machine learning to improve personalized music discovery and provide insights into listener preferences.
+The selected model achieved 92% precision among its top 50 recommendations, nearly doubling the expected precision of random selection. These findings support the potential of content-based machine learning to facilitate personalized music discovery and identify the musical relationships underlying listener preferences.
 
 ## Limitations and Future Research
 
-The primary limitation is that the dataset represents a single listener, restricting generalizability across users. The relatively small sample size may also limit the performance of more complex models, particularly neural networks. Additionally, audio characteristics do not capture contextual influences such as lyrics, mood, listening history, or familiarity. Repeated evaluation of the test set during model development may also introduce optimism into reported performance.
+The dataset represents a single listener and does not capture contextual influences such as lyrics, mood, familiarity, or listening history. Its relatively small sample size may also limit the effectiveness of more complex models. Furthermore, iterative examination of the test set may introduce optimism, and recalibration was not independently evaluated through nested cross-validation.
 
-Future research could incorporate larger datasets, multiple listeners, and additional contextual features to develop more comprehensive recommendation systems. Evaluating recommendations prospectively on previously unheard songs using an independent dataset would provide stronger evidence of their practical effectiveness.
+Future research should incorporate multiple listeners, contextual features, and independent prospective evaluation on previously unheard songs. Such extensions would help establish whether the observed improvements translate into more effective recommendations and greater listener satisfaction in practice.
 
 # References
+
+- Spotify Song Attributes Dataset. Kaggle.
+  <https://www.kaggle.com/geomack/spotifyclassification>
+
+- Breiman, L. (2001). Random forests.
+  *Machine Learning*, 45, 5–32.
+
+- James, G., Witten, D., Hastie, T., and Tibshirani, R. (2021).
+  *An Introduction to Statistical Learning: With Applications
+  in R* (2nd ed.). Springer.
+
+- Zou, H., and Hastie, T. (2005). Regularization and variable
+  selection via the elastic net. *Journal of the Royal
+  Statistical Society: Series B*, 67(2), 301–320.
+
+- Apley, D. W., and Zhu, J. (2020). Visualizing the effects
+  of predictor variables in black box supervised learning
+  models. *Journal of the Royal Statistical Society:
+  Series B*, 82(4), 1059–1086.
